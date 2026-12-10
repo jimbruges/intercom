@@ -67,8 +67,8 @@ def _scale(c: tuple[int, int, int], k: float) -> tuple[int, int, int]:
 
 class Level:
     """The mic's speech-band level to a 0..1 meter, like a desk's: empty 10 dB above the
-    room, full at 0 dBFS (clipping), so ordinary talking up close sits around the top of
-    the green, louder words go amber and only near-clipping reaches the red. Fast rise, slow fall,
+    room, full at 0 dBFS (clipping), so ordinary talking up close sits in the amber,
+    louder words reach the red and the last LED needs near-clipping. Fast rise, slow fall,
     so it reads as a bar, not flicker."""
 
     def __init__(self, low_db: float = 10.0, top_dbfs: float = 0.0, min_span_db: float = 24.0) -> None:
@@ -84,12 +84,12 @@ class Level:
 
 
 def meter(level: float, dim: bool = False) -> Frame:
-    """A level meter like a mixing desk's: 5 green, 2 amber, 1 red, the top LED of
+    """A level meter like a mixing desk's: 3 green, 3 amber, 2 red, the top LED of
     the bar partly lit so it moves smoothly."""
     n = max(0.0, min(1.0, level)) * N
     out = []
     for k in range(N):
-        c = (0, 255, 0) if k < 5 else (255, 120, 0) if k < 7 else (255, 0, 0)
+        c = (0, 255, 0) if k < 3 else (255, 120, 0) if k < 6 else (255, 0, 0)
         lit = min(1.0, max(0.0, n - k))
         out.append(_scale(c, lit * (0.5 if dim else 1.0)) if lit > 0.05 else OFF)
     return out
