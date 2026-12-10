@@ -127,7 +127,16 @@ Earlier designs (`intercom/`, `wall/`, `wall-v4` … `wall-v6`) are kept for ref
 
    This creates a Wi-Fi hotspot (from `tools/wifi.local.env`, or else the public demo credentials in `tools/wifi.env`). Phones that join set the board's clock and are sent straight to the settings page. It also installs a small root helper that lets the web UI set the board's clock from your phone, turn the hotspot on and off, and join Wi-Fi networks. `sudo ./host/setup.sh --uninstall` removes it all.
 
-   The hotspot and a normal Wi-Fi connection run **at the same time**, so the board keeps its internet (and the internet's time) with the hotspot on. The UNO Q's Wi-Fi chip (a WCN3990) can run an access point beside its normal connection on a second, virtual interface, `ap0`, and the helper creates it (`host/wifi_iface.py`, no extra packages). The hotspot is on 2.4 GHz channel 6; on a 5 GHz home network the one radio takes turns between the two channels. Phones on the hotspot reach the board, not the internet. `sudo intercom-portal on|off|status` controls it from a shell.
+   The hotspot and a normal Wi-Fi connection run **at the same time**, so the board keeps its internet (and the internet's time) with the hotspot on. The UNO Q's Wi-Fi chip (a WCN3990) can run an access point beside its normal connection on a second, virtual interface, `ap0`, and the helper creates it (`host/wifi_iface.py`, no extra packages). Phones on the hotspot reach the board, not the internet.
+
+   **Which networks work with the hotspot on.** The hotspot is always on 2.4 GHz, channel 6: the chip won't start an access point on 5 GHz. The board's own connection can be on either band, because the chip runs two channels at once (its one radio takes turns between them, so each side is a little slower):
+
+   | Board's Wi-Fi | With the hotspot on |
+   |---|---|
+   | 5 GHz, any channel | works (tested) |
+   | 2.4 GHz, channel 6 | works and shares the hotspot's channel, so nothing takes turns (expected; not yet tested) |
+   | 2.4 GHz, another channel | works, taking turns like 5 GHz (expected; not yet tested) |
+   | none | the hotspot works on its own; the board keeps looking for saved networks now and then, which can make the hotspot blip | `sudo intercom-portal on|off|status` controls it from a shell.
 
 ## Offline time
 
