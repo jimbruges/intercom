@@ -160,6 +160,26 @@ def bell_icon(d: ImageDraw.ImageDraw, x: int, y: int, s: int = 26) -> None:
     d.line((x + s - 2, y + 2, x + s - 7, y + 6), fill=0, width=3)
 
 
+def small_bell(d: ImageDraw.ImageDraw, x: int, y: int, s: int = 16) -> None:
+    """A plain bell that stays readable small: rounded top, flared rim, clapper."""
+    cx = x + s / 2
+    d.ellipse((cx - 1.5, y, cx + 1.5, y + 3), fill=0)                       # the loop on top
+    top, rim = y + 2, y + s * 0.72
+    d.chord((cx - s * 0.30, top, cx + s * 0.30, top + s * 0.55), 180, 360, fill=0)  # crown
+    d.polygon([(cx - s * 0.30, top + s * 0.27), (cx + s * 0.30, top + s * 0.27),
+               (cx + s * 0.47, rim), (cx - s * 0.47, rim)], fill=0)        # flaring body
+    d.rectangle((x, rim, x + s, rim + 2), fill=0)                            # lip
+    d.ellipse((cx - 2.5, rim + 2, cx + 2.5, rim + 6), fill=0)                # clapper
+
+
+def summary_icon(d: ImageDraw.ImageDraw, x: int, y: int, w: int = 26, h: int = 22) -> None:
+    """An outlined rounded square with three lines: "this is a summary"."""
+    d.rounded_rectangle((x, y, x + w, y + h), radius=5, outline=0, width=2)
+    for i, frac in enumerate((0.75, 0.75, 0.45)):
+        ly = y + 6 + i * 5
+        d.line((x + 6, ly, x + 6 + int((w - 12) * frac), ly), fill=0, width=2)
+
+
 def phone_icon(d: ImageDraw.ImageDraw, x: int, y: int, s: int = 18) -> None:
     d.rounded_rectangle((x + s // 4, y, x + s * 3 // 4, y + s), radius=3, outline=0, width=2)
     d.line((x + s // 2 - 2, y + s - 4, x + s // 2 + 2, y + s - 4), fill=0, width=2)
@@ -395,6 +415,19 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
             return describe(datetime.fromisoformat(al["at"]), now).upper()
         return ""
 
+    bell_s = 16
+    bell_w = bell_s + 6
+
+    def alarm_at(x: int, y: int, when: str) -> None:
+        """The bell, then when it rings."""
+        asc = alarm_f.getmetrics()[0]
+        small_bell(c.d, x, y + asc - bell_s + 1, bell_s)
+        c.d.text((x + bell_w, y), when, font=alarm_f, fill=0)
+
+    def alarm_line(x: int, when: str) -> None:
+        alarm_at(x, c.y, when)
+        c.y += sum(alarm_f.getmetrics()) + 1
+
     def badge(top: int, label: str, filled: bool = True) -> None:
         if filled:
             c.d.rounded_rectangle((MARGIN, top + 1, MARGIN + 26, top + 23), radius=5, fill=0)
@@ -409,21 +442,21 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
         top = c.y
         badge(top, label)
         when = when_of(m)
-        alarm_w = c.width("ALARM " + when, alarm_f) + 8 if when else 0
+        alarm_w = bell_w + c.width(when, alarm_f) + 8 if when else 0
         title, title_f = note.get("title"), font("bold", 19)
         if title and when and c.width(title, title_f) <= WIDTH - indent - MARGIN - alarm_w:
             # the reminder fits at the right of the title row, so it costs no line of its own
             c.text(title, title_f, x=indent, gap=2)
-            c.d.text((WIDTH - MARGIN - alarm_w + 8, top + 3), "ALARM " + when, font=alarm_f, fill=0)
+            alarm_at(WIDTH - MARGIN - alarm_w + 8, top + 3, when)
         elif title:
             if when:
-                c.text("ALARM " + when, alarm_f, x=indent, gap=1)
+                alarm_line(indent, when)
             c.text(title, title_f, x=indent, gap=2)
         elif when:
-            c.text("ALARM " + when, alarm_f, x=indent, gap=1)
+            alarm_line(indent, when)
         items = note.get("items") or []
         body = note.get("body") or ("" if items else m.get("transcript", ""))
-        star = False
+        summarised_here = False
         if items:
             for it in items:
                 y0 = c.y
@@ -434,12 +467,12 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
             short = gist.get("text") if gist.get("from") == body.strip() else ""
             c.text(short or note.get("summary") or _first_sentences(body), body_f, x=indent, gap=2)
             summarised.append(m)
-            star = True
+            summarised_here = True
         elif body:
             c.text(clip_text(body, limit), body_f, x=indent, gap=2)
-        if star:  # a small mark in the gap beside the slot number, so it takes no line
-            c.d.text((MARGIN + 28, top - 3), "*", font=font("bold", 16), fill=0)
-        c.y = max(c.y, top + 25)
+        if summarised_here:  # under the slot number, in the badge column
+            summary_icon(c.d, MARGIN, top + 27)
+        c.y = max(c.y, top + (51 if summarised_here else 25))
         c.space(5)
 
     empty = []
@@ -469,7 +502,7 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
         for m in others:
             note = m.get("note") or {}
             what = note.get("title") or note.get("body") or ", ".join(note.get("items") or []) or m.get("transcript", "")
-            c.text(f"ALARM {when_of(m)}", alarm_f, gap=0)
+            alarm_line(MARGIN, when_of(m))
             c.text(clip_text(what, 200), body_f, x=MARGIN + 12, gap=4)
 
     if summarised:
@@ -477,8 +510,11 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
         c.rule(1, dashed=True)
         c.space(3)
         queued_too = any(m.get("slot") is None for m in summarised)
-        c.text("* A summary. Hold the slot's button to print the whole note"
-               + (" (queued ones are in full in the web UI)." if queued_too else "."), small_f, gap=2)
+        top = c.y
+        summary_icon(c.d, MARGIN, top + 1)
+        c.text("A summary. Hold the slot's button to print the whole note"
+               + (" (queued ones are in full in the web UI)." if queued_too else "."), small_f, x=indent, gap=2)
+        c.y = max(c.y, top + 25)
     c.space(6)
     return c.crop()
 

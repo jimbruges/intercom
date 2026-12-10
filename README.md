@@ -20,7 +20,7 @@ The memo stays in its slot:
 | tap an **empty** slot | record into that slot now (tap it again to finish) |
 | hold an **empty** slot | print the summary slip (as holding the Knob does) |
 
-The **summary slip** lists every slot with its reminder, then the queue, then any reminders for memos that are in neither. Short notes and lists print in full. A note longer than about two lines prints a one-sentence summary, marked *: the local LLM writes it in the background once the memo has printed and the device is idle, so the slip never waits for it. Hold that slot to print the whole note.
+The **summary slip** lists every slot with its reminder, then the queue, then any reminders for memos that are in neither. Short notes and lists print in full. A note longer than about two lines prints a one-sentence summary, marked with a small box of three lines under its slot number: the local LLM writes it in the background once the memo has printed and the device is idle, so the slip never waits for it. Hold that slot to print the whole note.
 
 When every slot is full, what happens next is up to the **When every slot is full** setting (Settings → Slots):
 
