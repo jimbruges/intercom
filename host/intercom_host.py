@@ -5,12 +5,17 @@ Runs on the board as root (installed by host/setup.sh as intercom-host.service):
 
   * a unix socket API in the app's data/ folder for the app:
       GET  /status            hotspot / Wi-Fi state, clock
+      GET  /clock             {"ntp_synced": bool}: whether the internet has set the clock
       POST /time              {"epoch": s, "tz": "Europe/London"}: sets the board's clock
       POST /hotspot           {"on": true|false}: the INTERCOM hotspot, or back to saved Wi-Fi
       GET  /wifi/scan         networks in range
       POST /wifi/connect      {"ssid":, "password":}: join a network (leaves the hotspot)
-  * the captive portal: port 80 answers every request with a redirect to the
-    app's web UI (port 7000), so a phone that joins the hotspot opens it.
+  * the captive portal: port 80 answers every request with a small page that
+    sends the phone's time to the app, then opens the web UI (port 7000). Phones
+    open it on their own when they join the hotspot (Android: "Sign in to
+    network"), so any phone that joins sets the clock, the UNO Q having no
+    battery-backed one. After a power cut systemd-timesyncd restores the time it
+    saved each minute, which is behind by however long the power was off.
 
 Standard library only.
 """
@@ -100,10 +105,13 @@ class Api(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         try:
-            if self.path == "/status":
+            if self.path == "/clock":
+                self._reply(200, {"ntp_synced": ntp_synced()})
+            elif self.path == "/status":
                 e = env()
                 self._reply(200, {"hotspot": hotspot_state(), "ssid": e.get("SSID"), "portal": f"http://{e.get('AP_IP')}/",
-                                  "wifi": wifi_state(), "online": online(), "time": time.time()})
+                                  "wifi": wifi_state(), "online": online(), "time": time.time(),
+                                  "ntp_synced": ntp_synced()})
             elif self.path == "/wifi/scan":
                 out = run("nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "yes", timeout=40)
                 nets = {}
@@ -165,16 +173,42 @@ class UnixHTTPServer(ThreadingMixIn, UnixStreamServer):
         return request, ("app", 0)
 
 
+def ntp_synced() -> bool:
+    try:
+        return run("timedatectl", "show", "-p", "NTPSynchronized", "--value", timeout=5).strip() == "yes"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def forward_time(epoch_ms: float, tz: str) -> None:
+    """A phone's clock, from the portal page, to the app (which sets the board's clock through /time)."""
+    import urllib.request
+
+    if not 1.7e12 < epoch_ms < 4e12:
+        return
+    req = urllib.request.Request(f"http://127.0.0.1:{APP_PORT}/api/time", method="POST",
+                                 data=json.dumps({"epoch_ms": epoch_ms, "tz": tz[:64]}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=10).read()
+    except OSError as err:
+        print(f"couldn't pass the phone's time to the app: {err}", flush=True)
+
+
 class Redirect(BaseHTTPRequestHandler):
-    """Port 80: every request goes to the web UI. Phones probe port 80 to detect a portal."""
+    """Port 80, the captive portal. Phones probe it when they join the hotspot; anything but
+    their expected answer makes them open this page, which first sends the phone's time
+    (the board has no battery-backed clock) and then opens the web UI."""
 
     def _send(self, body: bool) -> None:
         target = f"http://{env().get('AP_IP', AP_IP)}:{APP_PORT}/"
         page = (f'<!doctype html><meta name=viewport content="width=device-width"><title>INTERCOM</title>'
                 f'<body style="font:16px system-ui;padding:24px"><p><a href="{target}">Open INTERCOM settings</a></p>'
-                f'<script>location.replace({json.dumps(target)})</script>').encode()
-        self.send_response(302)
-        self.send_header("Location", target)
+                '<script>const go=()=>location.replace(' + json.dumps(target) + ');'
+                'setTimeout(go,1500);'
+                'fetch("/clock",{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify('
+                '{epoch_ms:Date.now(),tz:Intl.DateTimeFormat().resolvedOptions().timeZone})}).finally(go)</script>').encode()
+        self.send_response(200)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(page)))
@@ -185,7 +219,19 @@ class Redirect(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         self._send(True)
 
-    do_POST = do_GET
+    def do_POST(self) -> None:
+        if self.path == "/clock":
+            try:
+                n = min(int(self.headers.get("Content-Length", 0)), 512)
+                d = json.loads(self.rfile.read(n) or b"{}")
+                forward_time(float(d["epoch_ms"]), str(d.get("tz") or ""))
+            except (ValueError, KeyError, TypeError):
+                pass
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self._send(True)
 
     def do_HEAD(self) -> None:
         self._send(False)

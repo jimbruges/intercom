@@ -370,106 +370,116 @@ def _first_sentences(text: str, limit: int = GIST_MIN_CHARS) -> str:
 
 def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued: list[dict],
                     pending: list[dict], settings: dict | None = None) -> Image.Image:
-    """The summary (Knob hold, or hold an empty slot): what's coming up, then every
-    slot with its whole note, then the queue. Nothing is cut mid-sentence: long notes
-    show the one-sentence summary the LLM wrote in the background after they printed
-    (or, before that's done, their first sentences), never a cut-off line."""
+    """The summary (Knob hold, or hold an empty slot): every slot with its note and
+    its reminder, then the queue, then reminders for memos that are in neither.
+    Nothing is cut mid-sentence: a long note prints the one-sentence summary the LLM
+    wrote in the background after it printed (or, before that, its first sentences),
+    marked with a * in the margin under its slot number."""
     settings = settings or {}
     limit = int(settings.get("receipt_max_chars", 700))
     c = Canvas(height=16000)
-    c.bar(f"{settings.get('device_name', 'INTERCOM').upper()}", "SUMMARY", font("cond", 20))
-    c.space(4)
-    c.text(now.strftime("%a %-d %b %Y").upper(), font("monob", 18), gap=0)
-    c.y -= font("monob", 18).getmetrics()[0] + font("monob", 18).getmetrics()[1]
-    c.text(fmt_clock(now), font("monob", 18), align="right", gap=2)
+    c.bar(f"{settings.get('device_name', 'INTERCOM').upper()} · SUMMARY", fmt_clock(now), font("cond", 20))
+    c.space(2)
+    c.text(now.strftime("%A %-d %B").upper(), font("monob", 16), gap=2)
     c.rule(2)
-    c.space(6)
-    indent = MARGIN + 34
-    body_f, small_f = font("sans", 18), font("sans", 15)
+    c.space(5)
+    indent = MARGIN + 38
+    body_f, small_f, alarm_f = font("sans", 18), font("sans", 15), font("cond", 17)
     summarised: list[dict] = []
 
-    def heading(text: str) -> None:
-        c.text(text.upper(), font("cond", 22), gap=4)
+    def when_of(m: dict) -> str:
+        al = m.get("alarm") or {}
+        if al.get("state") == "ringing":
+            return "NOW"
+        if al.get("state") == "pending" and al.get("at"):
+            return describe(datetime.fromisoformat(al["at"]), now).upper()
+        return ""
+
+    def badge(top: int, label: str, filled: bool = True) -> None:
+        if filled:
+            c.d.rounded_rectangle((MARGIN, top + 1, MARGIN + 26, top + 23), radius=5, fill=0)
+        else:
+            c.d.rounded_rectangle((MARGIN, top + 1, MARGIN + 26, top + 23), radius=5, outline=0, width=2)
+        lf = font("bold", 16 if len(label) < 2 else 12)
+        c.d.text((MARGIN + 13 - c.width(label, lf) // 2, top + (3 if len(label) < 2 else 5)), label, font=lf,
+                 fill=1 if filled else 0)
 
     def memo_block(label: str, m: dict) -> None:
         note = m.get("note") or {}
         top = c.y
-        c.d.rounded_rectangle((MARGIN, top + 1, MARGIN + 26, top + 23), radius=5, fill=0)
-        lf = font("bold", 16 if len(label) < 2 else 12)
-        c.d.text((MARGIN + 13 - c.width(label, lf) // 2, top + (3 if len(label) < 2 else 5)), label, font=lf, fill=1)
-        if note.get("title"):
-            c.text(note["title"], font("bold", 19), x=indent, gap=3)
+        badge(top, label)
+        when = when_of(m)
+        alarm_w = c.width("ALARM " + when, alarm_f) + 8 if when else 0
+        title, title_f = note.get("title"), font("bold", 19)
+        if title and when and c.width(title, title_f) <= WIDTH - indent - MARGIN - alarm_w:
+            # the reminder fits at the right of the title row, so it costs no line of its own
+            c.text(title, title_f, x=indent, gap=2)
+            c.d.text((WIDTH - MARGIN - alarm_w + 8, top + 3), "ALARM " + when, font=alarm_f, fill=0)
+        elif title:
+            if when:
+                c.text("ALARM " + when, alarm_f, x=indent, gap=1)
+            c.text(title, title_f, x=indent, gap=2)
+        elif when:
+            c.text("ALARM " + when, alarm_f, x=indent, gap=1)
         items = note.get("items") or []
         body = note.get("body") or ("" if items else m.get("transcript", ""))
+        star = False
         if items:
             for it in items:
                 y0 = c.y
                 c.d.ellipse((indent + 2, y0 + 8, indent + 8, y0 + 14), fill=0)
-                c.text(it, body_f, x=indent + 14, gap=2)
+                c.text(it, body_f, x=indent + 14, gap=1)
         elif len(body) > GIST_MIN_CHARS:
             gist = m.get("gist") or {}
             short = gist.get("text") if gist.get("from") == body.strip() else ""
-            short = short or note.get("summary") or _first_sentences(body)
-            c.text(f"{short} *", body_f, x=indent, gap=3)
+            c.text(short or note.get("summary") or _first_sentences(body), body_f, x=indent, gap=2)
             summarised.append(m)
+            star = True
         elif body:
-            c.text(clip_text(body, limit), body_f, x=indent, gap=3)
-        al = m.get("alarm") or {}
-        if al.get("state") in ("pending", "ringing") and al.get("at"):
-            when = "NOW" if al["state"] == "ringing" else describe(datetime.fromisoformat(al["at"]), now)
-            c.text(f"ALARM {when}".upper(), font("cond", 17), x=indent, gap=2)
-        c.y = max(c.y, top + 26)
-        c.space(8)
+            c.text(clip_text(body, limit), body_f, x=indent, gap=2)
+        if star:  # a small mark in the gap beside the slot number, so it takes no line
+            c.d.text((MARGIN + 28, top - 3), "*", font=font("bold", 16), fill=0)
+        c.y = max(c.y, top + 25)
+        c.space(5)
 
-    if pending:
-        heading("Coming up")
-        for m in pending:
-            note = m.get("note") or {}
-            when = "NOW" if m["alarm"].get("state") == "ringing" else describe(datetime.fromisoformat(m["alarm"]["at"]), now)
-            if m.get("slot") is not None or m.get("queued"):  # its whole note is further down: just say where
-                where = f"slot {m['slot'] + 1}" if m.get("slot") is not None else "queued"
-                c.text(f"{when} · {where}", font("bold", 18), gap=1)
-                if note.get("title"):
-                    c.text(note["title"], body_f, x=MARGIN + 12, gap=1)
-                c.space(5)
-            else:  # archived, so this is the only place it's printed
-                what = note.get("body") or ", ".join(note.get("items") or []) or m.get("transcript", "")
-                c.text(f"{when} · archive", font("bold", 18), gap=1)
-                if note.get("title"):
-                    c.text(note["title"], font("bold", 17), x=MARGIN + 12, gap=1)
-                c.text(clip_text(what, limit), body_f, x=MARGIN + 12, gap=6)
-        c.rule(2, dashed=True)
-        c.space(6)
-
-    heading("Slots")
+    empty = []
     for slot, m in slots:
         if m:
             memo_block(str(slot + 1), m)
         else:
-            top = c.y
-            c.d.rounded_rectangle((MARGIN, top + 1, MARGIN + 26, top + 23), radius=5, outline=0, width=2)
-            lf = font("bold", 16)
-            c.d.text((MARGIN + 13 - c.width(str(slot + 1), lf) // 2, top + 3), str(slot + 1), font=lf, fill=0)
-            c.text("empty", small_f, x=indent, gap=2)
-            c.y = max(c.y, top + 26)
-            c.space(6)
+            empty.append(str(slot + 1))
+    if empty:
+        c.text(("Empty: slot " if len(empty) == 1 else "Empty: slots ") + ", ".join(empty), small_f, gap=2)
+        c.space(3)
 
     if queued:
         c.rule(2, dashed=True)
-        c.space(6)
-        heading(f"Queued ({len(queued)})")
+        c.space(5)
+        c.text(f"QUEUED ({len(queued)})", font("cond", 20), gap=3)
         for i, m in enumerate(queued, 1):
             memo_block(f"Q{i}" if i < 10 else str(i), m)
         c.text("Listen to a slot and press it three times to delete it: the first in the queue moves in.",
                small_f, gap=2)
+
+    others = [m for m in pending if m.get("slot") is None and not m.get("queued")]
+    if others:  # reminders for memos in neither a slot nor the queue: this is the only place they show
+        c.rule(2, dashed=True)
+        c.space(5)
+        c.text("OTHER REMINDERS", font("cond", 20), gap=3)
+        for m in others:
+            note = m.get("note") or {}
+            what = note.get("title") or note.get("body") or ", ".join(note.get("items") or []) or m.get("transcript", "")
+            c.text(f"ALARM {when_of(m)}", alarm_f, gap=0)
+            c.text(clip_text(what, 200), body_f, x=MARGIN + 12, gap=4)
+
     if summarised:
-        c.space(4)
+        c.space(2)
         c.rule(1, dashed=True)
-        c.space(4)
+        c.space(3)
         queued_too = any(m.get("slot") is None for m in summarised)
         c.text("* A summary. Hold the slot's button to print the whole note"
                + (" (queued ones are in full in the web UI)." if queued_too else "."), small_f, gap=2)
-    c.space(8)
+    c.space(6)
     return c.crop()
 
 

@@ -79,7 +79,7 @@ function render() {
   $("#clock").textContent = c.now.slice(11, 16);
   const t = state.topology;
   $("#slots-sub").textContent = t.buttons ? `${t.buttons} Buttons · ${t.buttons * 3} slots` : "no Buttons yet: virtual slots";
-  if (!c.trustworthy) banner("The device's clock may be wrong. Opening this page from your phone sets it.");
+  if (!c.trustworthy) banner("The device's clock may be behind (it lost power and has no internet). Opening this page from your phone sets it.");
   else if (t.enrol) banner(t.enrol);
   else if (state.stt.status !== "ready") banner(`Speech-to-text is ${state.stt.status}${state.stt.error ? ": " + state.stt.error : ""}. Memos are saved and transcribed once it's ready.`);
   else banner("");

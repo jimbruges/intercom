@@ -53,6 +53,14 @@ def status() -> dict:
         return {"installed": False, "detail": str(err), "install": INSTALL}
 
 
+def ntp_synced() -> bool | None:
+    """Whether the internet set the board's clock (None: no helper to ask)."""
+    try:
+        return bool(call("GET", "/clock", timeout=8).get("ntp_synced"))
+    except (ConnectionError, RuntimeError):
+        return None
+
+
 def set_time(epoch: float, tz: str) -> bool:
     try:
         call("POST", "/time", {"epoch": epoch, "tz": tz}, timeout=10)

@@ -1,7 +1,11 @@
 """The device's idea of the time, which has to work with no internet.
 
 The UNO Q has no battery-backed clock and, offline, no NTP. So:
-  * the web UI sends the phone's time and time zone whenever it's opened,
+  * the web UI sends the phone's time and time zone whenever it's opened, and
+    the hotspot's captive portal does too, as soon as a phone joins,
+  * after a power cut the board restores the time systemd-timesyncd saved each
+    minute: behind by however long the power was off, so it's "approximate"
+    until a phone or the internet sets it,
   * if the host helper is installed it sets the board's clock (hostlink.py),
   * otherwise the app keeps its own offset from the board's clock.
 Alarms are stored as local wall-clock times in the configured time zone.
@@ -23,6 +27,7 @@ class Clock:
         self.tz_name = "Europe/London"
         self.synced_at = 0.0       # time.time() when a phone last told us
         self.source = "board"
+        self.ntp: bool | None = None  # the internet set the board's clock (None: unknown)
         try:
             d = json.loads(self.path.read_text())
             self.tz_name = d.get("tz", self.tz_name)
@@ -91,13 +96,23 @@ class Clock:
         return changed
 
     @property
+    def synced_since_boot(self) -> bool:
+        return self.synced_at > self._boot_id() - 5
+
+    @property
     def trustworthy(self) -> bool:
-        """The board's clock looks real (after 2025) or a phone has set it."""
-        return self.synced_at > 0 or datetime.now().year >= 2026
+        """A phone has set it since the board booted, or the internet has. Otherwise it's the
+        time saved before the power went off, or the board's guess."""
+        if self.synced_since_boot or self.ntp:
+            return True
+        # no helper to ask whether the internet set it: only flag a clock that's plainly wrong
+        return self.ntp is None and datetime.now().year >= 2026
 
     def status(self) -> dict:
         return {"now": self.now().isoformat(timespec="seconds"), "tz": self.tz_name, "offset_s": round(self.offset, 1),
-                "source": self.source, "trustworthy": self.trustworthy,
+                "source": ("internet" if self.ntp and not self.synced_since_boot else self.source)
+                if self.trustworthy else "saved before the power went off (may be behind)",
+                "trustworthy": self.trustworthy,
                 "synced_ago_s": round(self.epoch() - self.synced_at) if self.synced_at else None}
 
     def until(self, local_iso: str) -> float:

@@ -1374,6 +1374,21 @@ threading.Thread(target=gesture_worker, name="gestures", daemon=True).start()
 threading.Thread(target=volume_ticker, name="volume-blip", daemon=True).start()
 threading.Thread(target=early_worker, name="early-stt", daemon=True).start()
 threading.Thread(target=gist_worker, name="gists", daemon=True).start()
+
+
+def clock_watch() -> None:
+    """Whether the internet has set the board's clock, for the 'approximate time' warning."""
+    first = True
+    while True:
+        was = clock.trustworthy
+        clock.ntp = hostlink.ntp_synced()
+        if was != clock.trustworthy and not first:
+            note_event("Clock set" if clock.trustworthy else "Clock may be behind: open the web UI from your phone, or join the hotspot")
+        first = False
+        time.sleep(60)
+
+
+threading.Thread(target=clock_watch, name="clock", daemon=True).start()
 if settings["llm_enabled"]:
     threading.Thread(target=tidier.warm_up, name="llm-warmup", daemon=True).start()
 apply_printer_settings()

@@ -20,7 +20,7 @@ The memo stays in its slot:
 | tap an **empty** slot | record into that slot now (tap it again to finish) |
 | hold an **empty** slot | print the summary slip (as holding the Knob does) |
 
-The **summary slip** lists the reminders coming up, then every slot and the queue. Short notes and lists print in full. A note longer than about two lines prints a one-sentence summary, marked *: the local LLM writes it in the background once the memo has printed and the device is idle, so the slip never waits for it. Hold that slot to print the whole note.
+The **summary slip** lists every slot with its reminder, then the queue, then any reminders for memos that are in neither. Short notes and lists print in full. A note longer than about two lines prints a one-sentence summary, marked *: the local LLM writes it in the background once the memo has printed and the device is idle, so the slip never waits for it. Hold that slot to print the whole note.
 
 When every slot is full, what happens next is up to the **When every slot is full** setting (Settings → Slots):
 
@@ -125,13 +125,18 @@ Earlier designs (`intercom/`, `wall/`, `wall-v4` … `wall-v6`) are kept for ref
    sudo ./host/setup.sh --hotspot-on
    ```
 
-   This creates a Wi-Fi hotspot (from `tools/wifi.local.env`, or else the public demo credentials in `tools/wifi.env`). Phones that join are sent straight to the settings page. It also installs a small root helper that lets the web UI set the board's clock from your phone and switch between the hotspot and home Wi-Fi. `sudo ./host/setup.sh --uninstall` removes it all.
+   This creates a Wi-Fi hotspot (from `tools/wifi.local.env`, or else the public demo credentials in `tools/wifi.env`). Phones that join set the board's clock and are sent straight to the settings page. It also installs a small root helper that lets the web UI set the board's clock from your phone and switch between the hotspot and home Wi-Fi. `sudo ./host/setup.sh --uninstall` removes it all.
 
    The UNO Q has one Wi-Fi radio, so with the hotspot on, the board isn't on your home Wi-Fi.
 
 ## Offline time
 
-Reminders need the right time, and the board has no battery-backed clock. Whenever a phone opens the web UI, the page sends the phone's time and timezone. With the host helper installed this sets the system clock. Without it the app keeps its own correction, which lasts until the next reboot. The web UI warns when it isn't sure of the time.
+Reminders need the right time, and the board has no battery-backed clock. Offline, it gets the time from phones:
+
+* **Any phone that joins the hotspot.** Phones check for a sign-in page when they join a network. The captive portal's page sends the phone's time and time zone before it opens the web UI. iPhones open it by themselves; Android shows "Sign in to network".
+* **Any phone that opens the web UI**, on any network.
+
+With the host helper installed this sets the board's clock. Without it the app keeps its own correction, which lasts until the next reboot. After a power cut the board comes back to the time it saved each minute (systemd-timesyncd does this), so it's behind by however long it was off. Until a phone or the internet sets it again, the web UI says the time may be behind.
 
 ## Web UI
 
