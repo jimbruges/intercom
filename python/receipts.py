@@ -508,8 +508,7 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
         c.text(f"QUEUED ({len(queued)})", font("cond", 20), gap=3)
         for i, m in enumerate(queued, 1):
             memo_block(f"Q{i}" if i < 10 else str(i), m)
-        c.text("Listen to a slot and press it three times to delete it: the first in the queue moves in.",
-               small_f, gap=2)
+        c.text("Triple-press a slot to free it for the next.", small_f, gap=2)
 
     others = [m for m in pending if m.get("slot") is None and not m.get("queued")]
     if others:  # reminders for memos in neither a slot nor the queue: this is the only place they show
@@ -526,12 +525,10 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
         c.space(2)
         c.rule(1, dashed=True)
         c.space(3)
-        queued_too = any(m.get("slot") is None for m in summarised)
         top = c.y
         summary_icon(c.d, MARGIN, top + 1)
-        c.text("A summary. Hold the slot's button to print the whole note"
-               + (" (queued ones are in full in the web UI)." if queued_too else "."), small_f, x=indent, gap=2)
-        c.y = max(c.y, top + 25)
+        c.d.text((indent, top + 3), "Summary: hold the slot to print it in full.", font=small_f, fill=0)
+        c.y = top + 25
     c.space(6)
     return c.crop()
 
