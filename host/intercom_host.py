@@ -276,7 +276,20 @@ class Redirect(BaseHTTPRequestHandler):
     (the board has no battery-backed clock) and then opens the web UI."""
 
     def _send(self, body: bool) -> None:
-        target = f"http://{env().get('AP_IP', AP_IP)}:{APP_PORT}/"
+        ap_ip = env().get("AP_IP", AP_IP)
+        host = (self.headers.get("Host") or "").split(":")[0]
+        if host != ap_ip:
+            # A phone's connectivity check (connectivitycheck.gstatic.com, captive.apple.com, ...):
+            # redirect to the board's own address. Answering here instead makes Android open
+            # the probe's own URL, and www.google.com is HTTPS-only in its browser, so it fails.
+            print(f"portal: {self.client_address[0]} checked {host}{self.path[:40]} -> redirected", flush=True)
+            self.send_response(302)
+            self.send_header("Location", f"http://{ap_ip}/")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        target = f"http://{ap_ip}:{APP_PORT}/"
         page = (f'<!doctype html><meta name=viewport content="width=device-width"><title>INTERCOM</title>'
                 f'<body style="font:16px system-ui;padding:24px"><p><a href="{target}">Open INTERCOM settings</a></p>'
                 '<script>const go=()=>location.replace(' + json.dumps(target) + ');'
@@ -300,6 +313,7 @@ class Redirect(BaseHTTPRequestHandler):
                 n = min(int(self.headers.get("Content-Length", 0)), 512)
                 d = json.loads(self.rfile.read(n) or b"{}")
                 forward_time(float(d["epoch_ms"]), str(d.get("tz") or ""))
+                print(f"portal: {self.client_address[0]} sent its time ({d.get('tz')})", flush=True)
             except (ValueError, KeyError, TypeError):
                 pass
             self.send_response(204)
