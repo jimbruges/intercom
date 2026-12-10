@@ -19,6 +19,7 @@ SPEC: dict[str, tuple] = {
     "trigger_above_floor_db": (float, 18.0, "Listening", "Above the room (dB)", "How far above the room's background noise. 18 dB is about arm's length.", {"min": 6, "max": 40, "step": 1}),
     "trigger_ms": (int, 300, "Listening", "Speech before starting (ms)", "How much close speech it takes to start.", {"min": 100, "max": 2000, "step": 50}),
     "end_silence_s": (float, 10.0, "Listening", "Pause that ends a memo (s)", "A memo ends after this long without speech. Or tap the flashing slot.", {"min": 2, "max": 30, "step": 0.5}),
+    "early_transcribe": (bool, True, "Listening", "Transcribe during the pause", "Starts transcribing as soon as you pause, so the receipt prints as the memo ends instead of several seconds later. Wasted work if you carry on talking, so turn it off if the board is short of CPU.", {}),
     "pre_roll_s": (float, 1.5, "Listening", "Keep before the trigger (s)", "Audio kept from just before the memo started, so the first word isn't lost.", {"min": 0.3, "max": 5, "step": 0.1}),
     "max_memo_s": (int, 120, "Listening", "Longest memo (s)", "", {"min": 10, "max": 900, "step": 10}),
     "mic_hw_gain": (int, 67, "Listening", "Mic hardware gain (%)", "The USB mic's own input gain. Too high and a voice up close distorts (clips); too low and you have to lean right in. -1 leaves it as the mic sets it.", {"min": -1, "max": 100, "step": 5}),
@@ -65,6 +66,7 @@ SPEC: dict[str, tuple] = {
     "printer_stretch": (int, 136, "Printing", "Vertical scale (%)", "The CSN-A2 squashes images; print the test and set width / height x 100.", {"min": 50, "max": 200, "step": 1}),
     "printer_feed_mm": (int, 42, "Printing", "Feed after a receipt (mm)", "", {"min": 0, "max": 80, "step": 1}),
     "printer_flip": (bool, True, "Printing", "Turn receipts upside down", "", {}),
+    "printer_fast_blank": (bool, True, "Printing", "Feed past blank space", "Sends gaps in a receipt as a paper feed instead of blank image rows: about a third less to send, so receipts print sooner. Turn off if the gaps come out a different size from the preview.", {}),
     "printer_rate": (int, 0, "Printing", "Send rate limit (bytes/s)", "0 = as fast as the baud rate. Lower it if long receipts print garbage.", {"min": 0, "max": 2000, "step": 50}),
     # --- reminders -----------------------------------------------------------
     "alarm_sound": (bool, True, "Reminders", "Ring the bell", "", {}),

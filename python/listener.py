@@ -38,6 +38,7 @@ log = logging.getLogger("intercom.listener")
 
 SR = 16000
 BLOCK = 800  # 50 ms
+PAUSE_S = 1.2  # a pause this long mid-memo hands the memo so far to on_pause (early transcription)
 
 
 @dataclass
@@ -179,6 +180,7 @@ class Recording:
         self.last_sound = time.monotonic()
         self.voiced_blocks = 0
         self.stop_reason = ""
+        self.paused_at: float | None = None  # last_sound of the pause already handed to on_pause
 
     @property
     def seconds(self) -> float:
@@ -195,14 +197,17 @@ class Listener:
     on_finish(slot, audio, info)      a memo ended: float32 16 kHz mono, trimmed
     on_discard(slot, reason)          it was too short / cancelled
     on_levels(Levels)                 ~20 times a second
+    on_pause(slot, audio)             the talker paused mid-memo: the memo so far, trimmed exactly
+                                      as on_finish would trim it if nothing more is said
     target_slot() -> int              where the next memo goes
     """
 
-    def __init__(self, settings: dict, target_slot, on_start, on_finish, on_discard, on_levels) -> None:
+    def __init__(self, settings: dict, target_slot, on_start, on_finish, on_discard, on_levels, on_pause=None) -> None:
         self.s = settings
         self.detector = Detector(settings)
         self.target_slot = target_slot
         self.on_start, self.on_finish, self.on_discard, self.on_levels = on_start, on_finish, on_discard, on_levels
+        self.on_pause = on_pause
         self.rec: Recording | None = None
         self.levels = Levels()
         self.device_status = "closed"
@@ -335,6 +340,14 @@ class Listener:
                 if levels.voiced:
                     self.rec.voiced_blocks += 1
             quiet = time.monotonic() - self.rec.last_sound
+            if (self.on_pause is not None and quiet >= PAUSE_S and self.rec.paused_at != self.rec.last_sound
+                    and self.rec.voiced_blocks * BLOCK / SR >= float(self.s.get("min_speech_s", 0.8))
+                    and quiet < float(self.s.get("end_silence_s", 10))):
+                self.rec.paused_at = self.rec.last_sound
+                try:
+                    self.on_pause(self.rec.slot, trim(self.rec.audio(), self.detector, keep_s=0.6))
+                except Exception as err:  # noqa: BLE001
+                    log.debug("on_pause: %s", err)
             if quiet >= float(self.s.get("end_silence_s", 10)):
                 self.rec.stop_reason = "silence"
                 self._end()

@@ -181,6 +181,7 @@ def on_rec_finish(slot: int, audio: np.ndarray, info: dict) -> None:
     target = None if slot == QUEUE else slot
     old = store.in_slot(target) if target is not None else None
     memo = store.new_memo(target, audio, clock.now().isoformat(timespec="seconds"), info)
+    claim_early(memo["id"], audio)
     if old:
         note_event(f"Slot {slot + 1}: memo #{old['number']} moved to the archive")
     if target is None:
@@ -195,8 +196,11 @@ def on_rec_finish(slot: int, audio: np.ndarray, info: dict) -> None:
 
 
 def on_rec_discard(slot: int, reason: str) -> None:
-    global recording_slot
+    global recording_slot, early_current
     recording_slot = None
+    if early_current is not None:
+        early_current.cancelled = True
+        early_current = None
     note_event(("Queue" if slot == QUEUE else f"Slot {slot + 1}") + f": nothing recorded ({reason})")
 
 
@@ -217,7 +221,8 @@ def on_levels(lv: Levels) -> None:
 
 
 _levels_sent = 0.0
-listener = Listener(settings, next_slot, on_rec_start, on_rec_finish, on_rec_discard, on_levels)
+listener = Listener(settings, next_slot, on_rec_start, on_rec_finish, on_rec_discard, on_levels,
+                    lambda slot, audio: on_pause(slot, audio))  # defined further down
 player = Player(settings, listener)
 printer = Printer(lambda name, *args: Bridge.call(name, *args, timeout=5))
 
@@ -231,6 +236,7 @@ def apply_printer_settings() -> None:
     printer.stretch = int(settings["printer_stretch"])
     printer.feed_mm = int(settings["printer_feed_mm"])
     printer.flip = bool(settings["printer_flip"])
+    printer.fast_blank = bool(settings["printer_fast_blank"])
     mcu_calls.put(("printer_begin", printer.baud, printer.uart))
     mcu_calls.put(("printer_set_rate", int(settings["printer_rate"])))
 
@@ -253,11 +259,14 @@ def process(memo_id: str) -> None:
     store.save(memo)
     push_state()
     try:
-        tidy_audio = bool(settings["tidy_audio"])
-        prompt = settings["whisper_prompt"] or ""
-        if tidy_audio:  # so Whisper writes the ums down (and times them) instead of skipping them
-            prompt = (audioedit.FILLER_PROMPT + " " + prompt).strip()
-        text, info = stt.transcribe(audio, initial_prompt=prompt or None, word_timestamps=tidy_audio)
+        early = early_results.pop(memo_id, None)
+        result = early.wait() if early else None
+        if result:
+            text, info = result
+            info = {**info, "early": True}
+            log.info("memo #%s: using the transcript made during the pause", memo["number"])
+        else:
+            text, info = transcribe(audio)
     except Exception as err:  # noqa: BLE001
         memo["status"] = f"failed: {err}"
         store.save(memo)
@@ -276,6 +285,75 @@ def process(memo_id: str) -> None:
         store.save(memo)
         return
     finish_memo(memo, reprint=not memo.get("printed"))  # transcribing again doesn't print again
+
+
+def transcribe(audio: np.ndarray) -> tuple[str, dict]:
+    tidy_audio = bool(settings["tidy_audio"])
+    prompt = settings["whisper_prompt"] or ""
+    if tidy_audio:  # so Whisper writes the ums down (and times them) instead of skipping them
+        prompt = (audioedit.FILLER_PROMPT + " " + prompt).strip()
+    return stt.transcribe(audio, initial_prompt=prompt or None, word_timestamps=tidy_audio)
+
+
+# ---------------------------------------------------------------------------
+# early transcription: while a memo waits out its end-of-memo pause, transcribe
+# what's been said so far. If nothing more is said, the memo ends with exactly
+# that audio and its transcript is already done (the 10 s pause hides Whisper).
+# ---------------------------------------------------------------------------
+
+class Early:
+    def __init__(self, audio: np.ndarray) -> None:
+        self.audio = audio
+        self.done = threading.Event()
+        self.result: tuple[str, dict] | None = None
+        self.cancelled = False
+
+    def wait(self, timeout: float = 180) -> tuple[str, dict] | None:
+        self.done.wait(timeout)
+        return self.result
+
+
+early_q: queue.Queue = queue.Queue(maxsize=1)
+early_current: Early | None = None              # the latest pause's attempt
+early_results: dict[str, Early] = {}            # memo id -> the attempt whose audio it ended with
+
+
+def on_pause(slot: int, audio: np.ndarray) -> None:
+    global early_current
+    if not stt.ready or not settings["early_transcribe"]:
+        return
+    if early_current is not None and not early_current.done.is_set():
+        early_current.cancelled = True  # superseded: more was said since
+    early_current = Early(audio.copy())
+    try:
+        early_q.get_nowait()  # only the latest pause matters
+    except queue.Empty:
+        pass
+    early_q.put_nowait(early_current)
+
+
+def early_worker() -> None:
+    while True:
+        e = early_q.get()
+        try:
+            if not e.cancelled:
+                t0 = time.monotonic()
+                e.result = transcribe(e.audio)
+                log.info("early transcript ready in %.1f s (%.1f s of audio)", time.monotonic() - t0, len(e.audio) / fx.SR)
+        except Exception as err:  # noqa: BLE001
+            log.warning("early transcription failed: %s", err)
+        finally:
+            e.done.set()
+
+
+def claim_early(memo_id: str, audio: np.ndarray) -> None:
+    """The memo ended: keep the early attempt if it heard exactly this audio."""
+    global early_current
+    e, early_current = early_current, None
+    if e is not None and not e.cancelled and len(e.audio) == len(audio) and np.array_equal(e.audio, audio):
+        early_results[memo_id] = e
+    elif e is not None:
+        e.cancelled = True
 
 
 def finish_memo(memo: dict, reprint: bool) -> None:
@@ -1246,6 +1324,7 @@ for m in store.all():
 threading.Thread(target=worker, name="memos", daemon=True).start()
 threading.Thread(target=gesture_worker, name="gestures", daemon=True).start()
 threading.Thread(target=volume_ticker, name="volume-blip", daemon=True).start()
+threading.Thread(target=early_worker, name="early-stt", daemon=True).start()
 if settings["llm_enabled"]:
     threading.Thread(target=tidier.warm_up, name="llm-warmup", daemon=True).start()
 apply_printer_settings()
