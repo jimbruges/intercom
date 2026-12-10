@@ -459,18 +459,11 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
         top = c.y
         badge(top, label)
         when = when_of(m)
-        alarm_w = bell_w + c.width(when, alarm_f) + 8 if when else 0
         title, title_f = note.get("title"), font("bold", 19)
-        if title and when and c.width(title, title_f) <= WIDTH - indent - MARGIN - alarm_w:
-            # the reminder fits at the right of the title row, so it costs no line of its own
-            c.text(title, title_f, x=indent, gap=2)
-            alarm_at(WIDTH - MARGIN - alarm_w + 8, top + 3, when)
-        elif title:
-            if when:
-                alarm_line(indent, when)
-            c.text(title, title_f, x=indent, gap=2)
-        elif when:
+        if when:  # always its own line, on the left, above the note
             alarm_line(indent, when)
+        if title:
+            c.text(title, title_f, x=indent, gap=2)
         items = note.get("items") or []
         body = note.get("body") or ("" if items else m.get("transcript", ""))
         summarised_here = False
