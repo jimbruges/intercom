@@ -66,16 +66,19 @@ def _scale(c: tuple[int, int, int], k: float) -> tuple[int, int, int]:
 
 
 class Level:
-    """The mic's speech-band level to a 0..1 meter on a fixed scale, like a desk's: empty
-    6 dB above the room, full 36 dB above it (the trigger, 18 dB, sits mid-green).
-    Fast rise, slow fall, so it reads as a bar, not flicker."""
+    """The mic's speech-band level to a 0..1 meter, like a desk's: empty 10 dB above the
+    room, full at 0 dBFS (clipping), so ordinary talking up close sits around the top of
+    the green, louder words go amber and only near-clipping reaches the red. Fast rise, slow fall,
+    so it reads as a bar, not flicker."""
 
-    def __init__(self, low_db: float = 6.0, span_db: float = 30.0) -> None:
-        self.low, self.span = low_db, span_db
+    def __init__(self, low_db: float = 10.0, top_dbfs: float = 0.0, min_span_db: float = 24.0) -> None:
+        self.low, self.top, self.min_span = low_db, top_dbfs, min_span_db
         self.v = 0.0
 
     def __call__(self, db: float, floor: float) -> float:
-        target = min(1.0, max(0.0, (db - floor - self.low) / self.span))
+        bottom = floor + self.low
+        span = max(self.min_span, self.top - bottom)  # a loud room still leaves the meter some range
+        target = min(1.0, max(0.0, (db - bottom) / span))
         self.v += (target - self.v) * (0.6 if target > self.v else 0.15)
         return self.v
 
