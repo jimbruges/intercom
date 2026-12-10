@@ -160,16 +160,33 @@ def bell_icon(d: ImageDraw.ImageDraw, x: int, y: int, s: int = 26) -> None:
     d.line((x + s - 2, y + 2, x + s - 7, y + 6), fill=0, width=3)
 
 
-def small_bell(d: ImageDraw.ImageDraw, x: int, y: int, s: int = 16) -> None:
-    """A plain bell that stays readable small: rounded top, flared rim, clapper."""
-    cx = x + s / 2
-    d.ellipse((cx - 1.5, y, cx + 1.5, y + 3), fill=0)                       # the loop on top
-    top, rim = y + 2, y + s * 0.72
-    d.chord((cx - s * 0.30, top, cx + s * 0.30, top + s * 0.55), 180, 360, fill=0)  # crown
-    d.polygon([(cx - s * 0.30, top + s * 0.27), (cx + s * 0.30, top + s * 0.27),
-               (cx + s * 0.47, rim), (cx - s * 0.47, rim)], fill=0)        # flaring body
-    d.rectangle((x, rim, x + s, rim + 2), fill=0)                            # lip
-    d.ellipse((cx - 2.5, rim + 2, cx + 2.5, rim + 6), fill=0)                # clapper
+def small_bell(img: Image.Image, x: int, y: int, s: int = 18) -> None:
+    """A bell that stays a bell when small: domed top, straight sides flaring into a
+    lip, a clapper below, a loop on top. Drawn 8x larger and scaled down, so the
+    curves survive 1-bit printing."""
+    import math
+
+    S = 8
+    W = s * S
+    big = Image.new("L", (W, W), 255)
+    d = ImageDraw.Draw(big)
+    cx, top, rim = W / 2, W * 0.12, W * 0.74
+    dome, flare = 0.32, 0.46
+    pts = []
+    for i in range(41):
+        t = i / 40
+        if t < 0.35:  # the domed shoulder
+            hw = dome * W * math.sqrt(max(0.0, 1 - (1 - t / 0.35) ** 2))
+        else:         # straight, then flaring at the bottom
+            hw = dome * W + (flare - dome) * W * ((t - 0.35) / 0.65) ** 3
+        pts.append((cx + hw, top + t * (rim - top)))
+    d.polygon(pts + [(2 * cx - px, py) for px, py in reversed(pts)], fill=0)
+    d.rectangle((cx - flare * W - S * 0.5, rim - S * 0.5, cx + flare * W + S * 0.5, rim + S * 1.6), fill=0)
+    d.ellipse((cx - W * 0.08, top - W * 0.10, cx + W * 0.08, top + W * 0.06), fill=0)
+    g = W * 0.05
+    d.ellipse((cx - W * 0.12, rim + S * 1.6 + g, cx + W * 0.12, rim + S * 1.6 + g + W * 0.17), fill=0)
+    small = big.resize((s, s), Image.LANCZOS).point(lambda v: 255 if v < 140 else 0)  # ink as the mask
+    img.paste(0, (x, y, x + s, y + s), mask=small)
 
 
 def summary_icon(d: ImageDraw.ImageDraw, x: int, y: int, w: int = 26, h: int = 22) -> None:
@@ -415,13 +432,13 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
             return describe(datetime.fromisoformat(al["at"]), now).upper()
         return ""
 
-    bell_s = 16
-    bell_w = bell_s + 6
+    bell_s = 18
+    bell_w = bell_s + 5
 
     def alarm_at(x: int, y: int, when: str) -> None:
         """The bell, then when it rings."""
         asc = alarm_f.getmetrics()[0]
-        small_bell(c.d, x, y + asc - bell_s + 1, bell_s)
+        small_bell(c.img, x, y + asc - bell_s + 2, bell_s)
         c.d.text((x + bell_w, y), when, font=alarm_f, fill=0)
 
     def alarm_line(x: int, when: str) -> None:
