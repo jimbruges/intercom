@@ -1,8 +1,10 @@
 """What the Modulino Pixels (8 LEDs in a row) show. Pure functions, no I/O.
 
     idle                      off
-    someone speaking close    EQ of the mic, 8 bands (dimmer until it records)
-    recording                 EQ of the mic over a faint red ON AIR glow
+    someone speaking close    a level meter, green to amber to red (dimmer until it records)
+    recording, while you talk the same level meter, full brightness
+    recording, once you pause the pulse of what runs next (transcribing), so the
+                              strip goes straight from your voice to the work
     waiting for the model     a deep red pulse running along the strip (slower)
     transcribing              an amber pulse
     tidying (the LLM)         a red-orange pulse
@@ -42,25 +44,6 @@ def band_levels(x: np.ndarray, sr: int) -> np.ndarray:
     return out
 
 
-class AutoEq:
-    """Band levels (dBFS) to 0..1 bar heights that fit any mic and distance: each band
-    tracks its own noise floor, and the scale follows the recent loudest band."""
-
-    def __init__(self, min_span_db: float = 18.0) -> None:
-        self.floor: np.ndarray | None = None
-        self.peak = min_span_db
-        self.min_span = min_span_db
-
-    def __call__(self, band_db: np.ndarray) -> np.ndarray:
-        if self.floor is None:
-            self.floor = band_db.copy()
-        # the floor drops at once and creeps up slowly (~3 dB/s at 20 blocks/s), so speech can't lift it
-        self.floor = np.where(band_db < self.floor, band_db, self.floor + 0.15)
-        above = band_db - self.floor
-        self.peak = max(self.min_span, self.peak * 0.985, float(above.max()))
-        return np.clip((above - 4.0) / (self.peak - 4.0), 0.0, 1.0)
-
-
 class Smoother:
     """Fast rise, slow fall, so the EQ reads as bars, not flicker."""
 
@@ -82,26 +65,30 @@ def _scale(c: tuple[int, int, int], k: float) -> tuple[int, int, int]:
     return (int(c[0] * k), int(c[1] * k), int(c[2] * k))
 
 
-def _add(a: tuple[int, int, int], b: tuple[int, int, int]) -> tuple[int, int, int]:
-    return (min(255, a[0] + b[0]), min(255, a[1] + b[1]), min(255, a[2] + b[2]))
+class Level:
+    """The mic's speech-band level to a 0..1 meter on a fixed scale, like a desk's: empty
+    6 dB above the room, full 36 dB above it (the trigger, 18 dB, sits mid-green).
+    Fast rise, slow fall, so it reads as a bar, not flicker."""
+
+    def __init__(self, low_db: float = 6.0, span_db: float = 30.0) -> None:
+        self.low, self.span = low_db, span_db
+        self.v = 0.0
+
+    def __call__(self, db: float, floor: float) -> float:
+        target = min(1.0, max(0.0, (db - floor - self.low) / self.span))
+        self.v += (target - self.v) * (0.6 if target > self.v else 0.15)
+        return self.v
 
 
-def _vu(h: float) -> tuple[int, int, int]:
-    """Green when soft, through yellow, to red when loud."""
-    if h < 0.5:
-        return (int(510 * h), 255, 0)
-    return (255, int(255 * (2 - 2 * h)), 0)
-
-
-def eq(heights: np.ndarray, recording: bool, t: float) -> Frame:
+def meter(level: float, dim: bool = False) -> Frame:
+    """A level meter like a mixing desk's: 5 green, 2 amber, 1 red, the top LED of
+    the bar partly lit so it moves smoothly."""
+    n = max(0.0, min(1.0, level)) * N
     out = []
-    for h in heights:
-        c = _scale(_vu(h), h ** 0.8) if h > 0.04 else OFF
-        if not recording:
-            c = _scale(c, 0.5)
-        else:
-            c = _add(c, (int(14 + 8 * math.sin(t * 5)), 0, 0))  # ON AIR glow under the bars
-        out.append(c)
+    for k in range(N):
+        c = (0, 255, 0) if k < 5 else (255, 120, 0) if k < 7 else (255, 0, 0)
+        lit = min(1.0, max(0.0, n - k))
+        out.append(_scale(c, lit * (0.5 if dim else 1.0)) if lit > 0.05 else OFF)
     return out
 
 

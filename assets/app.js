@@ -47,7 +47,7 @@ function renderLevels(l) {
   $("#meter-fill").style.width = pct + "%";
   $("#meter").classList.toggle("rec", l.state === "recording");
   const words = { idle: "listening", armed: "closer...", recording: `recording ${l.seconds.toFixed(0)} s`, muted: "speaker busy", off: "not listening" };
-  $("#meter-state").textContent = words[l.state] || l.state;
+  $("#meter-state").textContent = l.activity || words[l.state] || l.state;  // what the device is doing, as the Pixels show it
   $("#meter-db").textContent = `${l.db.toFixed(0)} dB · room ${l.floor.toFixed(0)} · trigger ${l.trigger.toFixed(0)}`;
   $("#onair").classList.toggle("on", l.state === "recording");
   renderPixels(l.pixels);
@@ -94,6 +94,7 @@ function render() {
     box.appendChild(mod);
   }
   renderQueue();
+  if (state.activity) $("#meter-state").textContent = state.activity;
   const lt = $("#listen-toggle");
   lt.textContent = state.mic.listening ? "listening" : "not listening";
   lt.className = "chip " + (state.mic.listening ? "on" : "off");

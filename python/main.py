@@ -176,8 +176,10 @@ def on_rec_start(slot: int, manual: bool) -> None:
 
 
 def on_rec_finish(slot: int, audio: np.ndarray, info: dict) -> None:
-    global recording_slot
+    global recording_slot, _stage_last
     recording_slot = None
+    # the Pixels go straight on to the memo's first stage, not via the chime or a dark moment
+    _stage_last = ("transcribing" if stt.ready else "waiting", time.monotonic())
     target = None if slot == QUEUE else slot
     old = store.in_slot(target) if target is not None else None
     memo = store.new_memo(target, audio, clock.now().isoformat(timespec="seconds"), info)
@@ -205,9 +207,8 @@ def on_rec_discard(slot: int, reason: str) -> None:
 
 
 def on_levels(lv: Levels) -> None:
-    global _levels_sent, _eq_mic_heights
-    if lv.bands is not None:
-        _eq_mic_heights = _eq_mic_scale(lv.bands)
+    global _levels_sent, _mic_level
+    _mic_level = _mic_meter(lv.db, lv.floor)  # on every block, so it rises and falls at a steady rate
     now = time.monotonic()
     if now - _levels_sent > 0.2:
         _levels_sent = now
@@ -215,6 +216,7 @@ def on_levels(lv: Levels) -> None:
             ui.send_message("levels", {"db": round(lv.db, 1), "floor": round(lv.floor, 1), "proximity": round(lv.proximity, 2),
                                        "voiced": lv.voiced, "state": lv.state, "trigger": round(listener.detector.thresholds()[0], 1),
                                        "seconds": round(listener.rec.seconds, 1) if listener.rec else 0,
+                                       "activity": activity()[1],
                                        "pixels": _last_pixels[:24].hex() if topology["pixels"] else ""})
         except Exception:  # noqa: BLE001 - no browser connected
             pass
@@ -833,36 +835,74 @@ def pipeline_stage() -> str | None:
     return None
 
 
-_eq_mic = leds.Smoother()
-_eq_mic_scale = leds.AutoEq()
-_eq_mic_heights = np.zeros(leds.N)  # updated on every mic block, so its noise floor keeps up
+_mic_meter = leds.Level()
+_mic_level = 0.0
 _eq_out = leds.Smoother()
 moments = {"volume": 0.0}  # when the Knob last changed the volume (monotonic)
 VOLUME_SHOW_S = 1.5
+QUIET_PULSE_S = 0.8  # this long without speech mid-memo and the Pixels move on from the meter to the pulse
+
+
+def _stage_words(st: str) -> str:
+    if st == "printing":
+        return "printing"
+    memos = [store.get(mid) or {} for mid in list(processing)]
+    nums = sorted(m["number"] for m in memos if m.get("status") == st and "number" in m)
+    which = f" memo #{nums[0]}" if nums else ""
+    return {"waiting": f"memo{which.replace(' memo', '')} waiting for the speech model ({stt.status})",
+            "transcribing": f"transcribing{which}",
+            "tidying": f"tidying{which} with the LLM"}.get(st, st)
+
+
+def activity() -> tuple[str, str]:
+    """What INTERCOM is doing right now, the most important thing first: (key, words).
+    The Pixels show the key and the web UI says the words, so the two always agree."""
+    now = time.monotonic()
+    if now - moments["volume"] < VOLUME_SHOW_S:
+        return "volume", f"volume {settings['volume']:.0f}%"
+    ringing = [m for m in (store.in_slot(s) for s in range(slot_count())) if m and (m.get("alarm") or {}).get("state") == "ringing"]
+    if ringing:
+        return "ringing", f"reminder ringing: memo #{ringing[0]['number']}"
+    rec = listener.rec
+    if recording_slot is not None:
+        secs = f"{rec.seconds:.0f} s" if rec else ""
+        if rec is None or now - rec.last_sound < QUIET_PULSE_S:
+            return "speaking", f"recording {secs}"
+        # a pause: what you said so far is being transcribed (early), so show that
+        st = "transcribing" if stt.ready else "waiting"
+        return st, f"transcribing so far · still recording {secs}" if stt.ready else f"still recording {secs} · speech model {stt.status}"
+    if listener.levels.state == "armed":
+        return "armed", "someone close: speak up to record"
+    st = pipeline_stage()  # a memo on its way: its stage runs unbroken (only a voice interrupts)
+    if st:
+        return st, _stage_words(st)
+    if player.busy:
+        return "playing", f"playing {(player.current or {}).get('label') or 'a sound'}"
+    if not settings["auto_listen"]:
+        return "paused", "not listening (switched off)"
+    if listener.device_status != "open":
+        return "idle", "no microphone"
+    return "idle", "listening"
 
 
 def pixels_frame(t: float) -> list[tuple[int, int, int]]:
-    """8 LEDs: off at idle, an EQ when someone talks or something plays, a warm
-    animation for each stage of a memo, white for the Knob's volume (leds.py)."""
-    now = time.monotonic()
-    if now - moments["volume"] < VOLUME_SHOW_S:
+    """8 LEDs: off at idle, a level meter while someone talks, an EQ of what plays, a
+    pulse for each stage of a memo, white for the Knob's volume (leds.py)."""
+    key, _ = activity()
+    if key == "volume":
         return leds.volume(settings["volume"])
-    if any((m.get("alarm") or {}).get("state") == "ringing" for m in (store.in_slot(s) for s in range(slot_count())) if m):
+    if key == "ringing":
         return leds.alarm(t)
-    lv = listener.levels
-    if recording_slot is not None or lv.state == "armed":
-        h = _eq_mic(_eq_mic_heights)
-        return leds.eq(h, recording=recording_slot is not None, t=t)
-    _eq_mic.reset()
-    st = pipeline_stage()  # a memo on its way: its stage runs unbroken (only a new recording interrupts)
-    if st:
+    if key in ("speaking", "armed"):
+        return leds.meter(_mic_level, dim=key == "armed")
+    if key in leds.STAGES:
         _eq_out.reset()
-        return leds.stage(st, t)
-    out = player.eq_now() if player.busy else None
+        return leds.stage(key, t)
+    out = player.eq_now() if key == "playing" else None
     if out is not None:
         return leds.eq_playback(_eq_out(np.clip((out + 52) / 40, 0, 1)))
     _eq_out.reset()
-    if not settings["auto_listen"]:
+    if key == "paused":
         return leds.paused(t)
     return [leds.OFF] * leds.N
 
@@ -1038,6 +1078,7 @@ def state() -> dict:
         "disk": store.disk_usage(),
         "fx": settings["fx"], "volume": settings["volume"],
         "pixels": _last_pixels.hex() if topology["pixels"] else "",
+        "activity": activity()[1],
     }
 
 
