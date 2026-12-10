@@ -1,0 +1,1212 @@
+"""INTERCOM: Linux side.
+
+Speak close to the mic and the device records a memo into the next Modulino
+Buttons slot (flashing it while it records), transcribes it on the board,
+tidies it with the local LLM, prints it with the date and time, and keeps
+it in the slot:
+
+    tap        play it back over the "school intercom"
+    hold       print it again
+    3 taps     clear the slot (the recording stays in the web UI's archive)
+    2 taps     play it back clean, without the effect
+
+A memo that asks for a reminder ("remind me at 3:30...", "in 20 minutes",
+"later") rings a bell then and flashes its slot until it's pressed.
+
+Glue between: the MCU (sketch/sketch.ino) over the Bridge; listener.py (mic);
+the transcriber brick (Whisper); tidy.py (the LLM brick); receipts.py +
+printer.py (CSN-A2); player.py + fx.py (USB speaker); the web UI (assets/).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import math
+import queue
+import threading
+import time
+import zipfile
+from dataclasses import asdict
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+from fastapi import HTTPException, Request
+from fastapi.responses import Response
+
+from arduino.app_bricks.web_ui import WebUI
+from arduino.app_utils import App, Bridge
+
+import audioedit
+import clock as clockmod
+import fx
+import hostlink
+import parse
+import receipts
+from listener import Levels, Listener
+from player import Player
+from printer import Printer
+from settings import Settings
+from store import Store, wav_bytes
+from tidy import Tidier
+from transcriber import Transcriber
+
+try:
+    from arduino.app_utils.logger import configure_library_logger
+
+    for name in ("intercom", "intercom.listener", "intercom.player", "intercom.printer", "intercom.tidy"):
+        configure_library_logger(name, name.split(".")[-1].title())
+except ImportError:
+    logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("intercom")
+
+
+def data_dir() -> Path:
+    import os
+
+    override = os.environ.get("INTERCOM_DATA")  # tests on a laptop
+    for p in ([Path(override)] if override else []) + [Path("/app/data"), Path(__file__).resolve().parent.parent / "data"]:
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+        except OSError:
+            continue
+    raise RuntimeError("no writable data folder")
+
+
+DATA = data_dir()
+settings = Settings(DATA / "settings.json")
+store = Store(DATA)
+clock = clockmod.Clock(DATA / "clock.json")
+if settings["timezone"] != clock.tz_name:
+    clock.tz_name = settings["timezone"]
+tidier = Tidier()
+stt = Transcriber(initial_prompt=settings["whisper_prompt"])
+ui = WebUI()
+
+# Slot LED states, as the sketch knows them
+EMPTY, LOADED, RECORDING, PROCESSING, PLAYING, ALARM, PRINTING, NEXT, ARMED = range(9)
+QUEUE = -1  # "slot" a memo records into when every slot is full and full_slots is "queue"
+
+topology = {"buttons": 0, "addrs": "", "knobs": 0, "pixels": 0, "bus": "", "enrol": "", "sketch": False}
+mcu_calls: queue.SimpleQueue = queue.SimpleQueue()  # Bridge.call isn't allowed inside Bridge handlers
+jobs: queue.Queue = queue.Queue()                   # memo ids waiting for transcription
+processing: set[str] = set()
+printing_slots: dict[int, float] = {}               # slot -> until (monotonic)
+recording_slot: int | None = None
+events: list[dict] = []                             # recent activity, for the web UI
+
+
+def note_event(text: str, kind: str = "info") -> None:
+    events.insert(0, {"t": clock.now().strftime("%H:%M:%S"), "text": text, "kind": kind})
+    del events[40:]
+    log.info(text)
+    push_state()
+
+
+# ---------------------------------------------------------------------------
+# slots
+# ---------------------------------------------------------------------------
+
+def slot_count() -> int:
+    return topology["buttons"] * 3 if topology["buttons"] else int(settings["slots_without_buttons"])
+
+
+def queue_mode() -> bool:
+    return settings["full_slots"] == "queue"
+
+
+def next_slot() -> int | None:
+    """Where the next memo goes: a slot, QUEUE (every slot full, or memos already
+    waiting, so it joins the end of the line) or None (nowhere to record)."""
+    n = slot_count()
+    busy = {recording_slot} if recording_slot is not None else set()
+    if queue_mode() and store.queue:
+        return QUEUE
+    slot = store.choose_slot(n, busy=busy, overwrite=not queue_mode())
+    if slot is None and queue_mode() and n:
+        return QUEUE
+    return slot
+
+
+def fill_from_queue() -> None:
+    """A slot was freed: the first memo in the queue moves into it."""
+    if not store.queue:
+        return
+    busy = {recording_slot} if recording_slot is not None and recording_slot != QUEUE else set()
+    for slot, memo in store.fill_from_queue(slot_count(), busy=busy):
+        note_event(f"Memo #{memo['number']} moved from the queue into slot {slot + 1}"
+                   + (f" ({len(store.queue)} still waiting)" if store.queue else ""), "saved")
+        printing_slots[slot] = time.monotonic() + 2  # a short flash so you can see where it went
+        if settings["confirm_sound"]:
+            player.play(fx.announcement(None, "chime", preset=settings["fx"]), "queue chime", kind="raw")
+
+
+def slot_state(slot: int) -> int:
+    if slot == recording_slot:
+        return RECORDING
+    if player.playing_slot == slot:
+        return PLAYING
+    if printing_slots.get(slot, 0) > time.monotonic():
+        return PRINTING
+    memo = store.in_slot(slot)
+    if memo is None:
+        return NEXT if settings["show_next_slot"] and slot == next_slot() and recording_slot is None else EMPTY
+    if memo["id"] in processing or memo.get("status") in ("transcribing", "tidying", "waiting"):
+        return PROCESSING
+    if memo.get("alarm", {}).get("state") == "ringing":
+        return ALARM
+    return LOADED
+
+
+# ---------------------------------------------------------------------------
+# recording -> memo
+# ---------------------------------------------------------------------------
+
+def on_rec_start(slot: int, manual: bool) -> None:
+    global recording_slot
+    recording_slot = slot
+    player.stop()
+    where = "the queue (every slot is full)" if slot == QUEUE else f"slot {slot + 1}"
+    note_event(f"Recording into {where}" + (" (button)" if manual else ""), "rec")
+
+
+def on_rec_finish(slot: int, audio: np.ndarray, info: dict) -> None:
+    global recording_slot
+    recording_slot = None
+    target = None if slot == QUEUE else slot
+    old = store.in_slot(target) if target is not None else None
+    memo = store.new_memo(target, audio, clock.now().isoformat(timespec="seconds"), info)
+    if old:
+        note_event(f"Slot {slot + 1}: memo #{old['number']} moved to the archive")
+    if target is None:
+        note_event(f"Memo #{memo['number']} queued, number {store.queue_position(memo['id'])} in line: every slot is full "
+                   f"({memo['duration']:.0f} s)", "saved")
+    else:
+        note_event(f"Memo #{memo['number']} saved in slot {slot + 1} ({memo['duration']:.0f} s)", "saved")
+    if settings["confirm_sound"]:
+        player.play(fx.announcement(None, "chime", preset=settings["fx"]), "saved chime", kind="raw")
+    processing.add(memo["id"])
+    jobs.put(memo["id"])
+
+
+def on_rec_discard(slot: int, reason: str) -> None:
+    global recording_slot
+    recording_slot = None
+    note_event(("Queue" if slot == QUEUE else f"Slot {slot + 1}") + f": nothing recorded ({reason})")
+
+
+def on_levels(lv: Levels) -> None:
+    global _levels_sent
+    now = time.monotonic()
+    if now - _levels_sent > 0.2:
+        _levels_sent = now
+        try:
+            ui.send_message("levels", {"db": round(lv.db, 1), "floor": round(lv.floor, 1), "proximity": round(lv.proximity, 2),
+                                       "voiced": lv.voiced, "state": lv.state, "trigger": round(listener.detector.thresholds()[0], 1),
+                                       "seconds": round(listener.rec.seconds, 1) if listener.rec else 0})
+        except Exception:  # noqa: BLE001 - no browser connected
+            pass
+
+
+_levels_sent = 0.0
+listener = Listener(settings, next_slot, on_rec_start, on_rec_finish, on_rec_discard, on_levels)
+player = Player(settings, listener)
+printer = Printer(lambda name, *args: Bridge.call(name, *args, timeout=5))
+
+
+def apply_printer_settings() -> None:
+    printer.port = settings["printer_port"]
+    printer.baud = int(settings["printer_baud"])
+    printer.uart = int(settings["printer_uart"])
+    printer.raster_mode = settings["printer_raster"]
+    printer.heat_time = int(settings["printer_heat"])
+    printer.stretch = int(settings["printer_stretch"])
+    printer.feed_mm = int(settings["printer_feed_mm"])
+    printer.flip = bool(settings["printer_flip"])
+    mcu_calls.put(("printer_begin", printer.baud, printer.uart))
+    mcu_calls.put(("printer_set_rate", int(settings["printer_rate"])))
+
+
+def process(memo_id: str) -> None:
+    memo = store.get(memo_id)
+    if memo is None:
+        return
+    audio = store.audio(memo_id)
+    if audio is None:
+        return
+    if not stt.ready:
+        memo["status"] = "waiting"
+        store.save(memo)
+        push_state()
+        note_event(f"Memo #{memo['number']}: waiting for the speech model ({stt.status})")
+        while not stt.wait_ready(10):
+            pass
+    memo["status"] = "transcribing"
+    store.save(memo)
+    push_state()
+    try:
+        tidy_audio = bool(settings["tidy_audio"])
+        prompt = settings["whisper_prompt"] or ""
+        if tidy_audio:  # so Whisper writes the ums down (and times them) instead of skipping them
+            prompt = (audioedit.FILLER_PROMPT + " " + prompt).strip()
+        text, info = stt.transcribe(audio, initial_prompt=prompt or None, word_timestamps=tidy_audio)
+    except Exception as err:  # noqa: BLE001
+        memo["status"] = f"failed: {err}"
+        store.save(memo)
+        note_event(f"Memo #{memo['number']}: transcription failed: {err}", "error")
+        return
+    words = info.pop("words", None)
+    memo["transcript"] = text
+    memo["stt"] = info
+    if words:
+        memo["words"] = words
+        make_tidy_audio(memo, audio)
+    note_event(f"Memo #{memo['number']}: \"{text[:80]}\" ({info['seconds']} s)")
+    if not text.strip():
+        memo["status"] = "ready"
+        memo["note"] = {"body": "(nothing heard)", "items": [], "summary": "", "title": "", "source": "rules"}
+        store.save(memo)
+        return
+    finish_memo(memo, reprint=not memo.get("printed"))  # transcribing again doesn't print again
+
+
+def finish_memo(memo: dict, reprint: bool) -> None:
+    created = datetime.fromisoformat(memo["created"])
+    intent = parse.parse(memo["transcript"], created, int(settings["later_minutes"]))
+    memo["intent"] = intent.to_dict()
+    memo["reminder"] = asdict(intent.reminder) if intent.reminder else None
+    memo["status"] = "tidying"
+    store.save(memo)
+    push_state()
+    memo["note"] = tidier.tidy(memo["transcript"], intent, settings)
+    if intent.reminder:
+        memo["alarm"] = {"state": "pending", "at": intent.reminder.at, "rings": 0}
+        note_event(f"Memo #{memo['number']}: {intent.reminder.kind} set for {receipts.describe(datetime.fromisoformat(intent.reminder.at), clock.now())}", "alarm")
+    memo["status"] = "ready"
+    store.save(memo)
+    processing.discard(memo["id"])
+    push_state()
+    if reprint and settings["auto_print"] and not intent.no_print:
+        for _ in range(intent.copies):
+            print_memo(memo)
+    if intent.announce or settings["announce_new"]:
+        play_memo(memo)
+
+
+def make_tidy_audio(memo: dict, audio: np.ndarray | None = None) -> None:
+    """The playback copy: ums cut, long pauses shortened. The recording stays as it was."""
+    words = memo.get("words")
+    if not words:
+        return
+    if audio is None:
+        audio = store.audio(memo["id"])
+    if audio is None:
+        return
+    try:
+        tidied, stats = audioedit.tidy_audio(audio, words, fx.SR, float(settings["max_pause_s"]), float(settings["keep_pause_s"]))
+    except Exception:  # noqa: BLE001
+        log.exception("tidying the audio of memo #%s", memo.get("number"))
+        return
+    store.save_tidy(memo["id"], tidied)
+    memo["tidy_audio"] = stats
+    store.save(memo)
+    if stats["before_s"] - stats["after_s"] >= 0.3:
+        note_event(f"Memo #{memo['number']}: cut {stats['fillers']} um(s) and {stats['pauses']} long pause(s), "
+                   f"{stats['before_s']:.1f} s -> {stats['after_s']:.1f} s")
+
+
+def worker() -> None:
+    while True:
+        memo_id = jobs.get()
+        try:
+            process(memo_id)
+        except Exception:  # noqa: BLE001
+            log.exception("processing %s", memo_id)
+        finally:
+            processing.discard(memo_id)
+            push_state()
+
+
+# ---------------------------------------------------------------------------
+# actions
+# ---------------------------------------------------------------------------
+
+def play_memo(memo: dict, clean: bool = False) -> None:
+    audio = store.audio(memo["id"], tidy=bool(settings["tidy_audio"]))
+    if audio is None:
+        return
+    memo["played"] = memo.get("played", 0) + 1
+    store.save(memo)
+    player.play(audio, f"memo #{memo['number']}", slot=memo.get("slot"), memo_id=memo["id"], preset="clean" if clean else None)
+
+
+def queue_info(memo: dict) -> dict | None:
+    pos = store.queue_position(memo["id"])
+    return {"position": pos, "slots": slot_count()} if pos else None
+
+
+def print_memo(memo: dict, alarm_due: bool = False) -> bool:
+    image = receipts.memo_receipt(memo, clock.now(), settings, alarm_due=alarm_due, queue=queue_info(memo))
+    ok = printer.submit(image, f"memo #{memo['number']}")
+    if ok:
+        memo["printed"] = memo.get("printed", 0) + 1
+        store.save(memo)
+        if memo.get("slot") is not None:
+            printing_slots[memo["slot"]] = time.monotonic() + 3 + image.height / 8 / 15
+        if settings["mute_while_printing"]:
+            listener.mute_for(3 + image.height / 8 / 15)
+    else:
+        note_event("No printer to print on", "error")
+    return ok
+
+
+def clear_slot(slot: int) -> None:
+    memo = store.in_slot(slot)
+    if memo is None:
+        return
+    if player.playing_slot == slot:
+        player.stop()
+    store.clear_slot(slot)
+    if not settings["delete_keeps_audio"]:
+        store.delete(memo["id"])
+        note_event(f"Slot {slot + 1} cleared, memo #{memo['number']} deleted")
+    else:
+        note_event(f"Slot {slot + 1} cleared (memo #{memo['number']} kept in the archive)")
+    player.play(fx.announcement(None, "chime", preset=settings["fx"], chime_kind="dingdong")[: int(0.5 * fx.SR)], "clear blip", kind="raw")
+
+
+def ack_alarm(memo: dict) -> None:
+    al = memo.get("alarm") or {}
+    if al.get("state") != "ringing":
+        return
+    rem = memo.get("reminder") or {}
+    nxt = parse.next_repeat(datetime.fromisoformat(al["at"]), rem.get("repeat", "")) if rem.get("repeat") else None
+    if nxt:
+        while nxt <= clock.now():
+            nxt = parse.next_repeat(nxt, rem["repeat"])
+        memo["alarm"] = {"state": "pending", "at": nxt.isoformat(), "rings": 0}
+        note_event(f"Memo #{memo['number']}: next reminder {receipts.describe(nxt, clock.now())}", "alarm")
+    else:
+        memo["alarm"] = {**al, "state": "done", "acked": clock.now().isoformat(timespec="seconds")}
+    store.save(memo)
+
+
+def print_agenda() -> None:
+    now = clock.now()
+    lines = [f"# {now.strftime('%A %-d %B')}", f"{receipts.fmt_clock(now)}", "---"]
+    pending = sorted((m for m in store.all() if (m.get("alarm") or {}).get("state") == "pending"), key=lambda m: m["alarm"]["at"])
+    if pending:
+        lines.append("# Coming up")
+        for m in pending[:12]:
+            at = datetime.fromisoformat(m["alarm"]["at"])
+            body = (m.get("note") or {}).get("title") or (m.get("note") or {}).get("body") or m.get("transcript", "")
+            lines.append(f"{receipts.describe(at, now)}: {body[:70]}")
+        lines.append("---")
+    lines.append("# Slots")
+    for s in range(slot_count()):
+        m = store.in_slot(s)
+        if m:
+            body = (m.get("note") or {}).get("title") or (m.get("note") or {}).get("body") or ", ".join((m.get("note") or {}).get("items", [])) or m.get("transcript", "")
+            lines.append(f"{s + 1}. {body[:60]}")
+        else:
+            lines.append(f"{s + 1}. (empty)")
+    if store.queue:
+        lines.append("---")
+        lines.append(f"# Queued ({len(store.queue)})")
+        for i, m in enumerate(store.queued(), 1):
+            body = (m.get("note") or {}).get("title") or (m.get("note") or {}).get("body") or ", ".join((m.get("note") or {}).get("items", [])) or m.get("transcript", "")
+            lines.append(f"{i}. {body[:60]}")
+        lines.append("Triple-press a slot to delete it and make room.")
+    printer.submit(receipts.text_receipt("Agenda", lines, settings), "agenda")
+
+
+# ---------------------------------------------------------------------------
+# slot buttons: tap / double / triple / hold
+# ---------------------------------------------------------------------------
+
+press = {}  # slot -> {"count": n, "deadline": t, "held": bool}
+press_lock = threading.Lock()
+
+
+def on_pad_down(pad: int) -> None:
+    with press_lock:
+        p = press.setdefault(int(pad), {"count": 0, "deadline": 0.0, "held": False})
+        p["held"] = False
+
+
+def on_pad_hold(pad: int) -> None:
+    with press_lock:
+        p = press.setdefault(int(pad), {"count": 0, "deadline": 0.0, "held": False})
+        p["held"] = True
+        p["count"] = 0
+        p["deadline"] = 0
+    gesture(int(pad), "hold")
+
+
+def on_pad_up(pad: int, ms: int) -> None:
+    fire = None
+    with press_lock:
+        p = press.setdefault(int(pad), {"count": 0, "deadline": 0.0, "held": False})
+        if p["held"]:
+            p["held"] = False
+            return
+        p["count"] += 1
+        p["deadline"] = time.monotonic() + settings["multi_press_ms"] / 1000
+        if p["count"] >= 3:
+            p["count"], p["deadline"] = 0, 0
+            fire = "triple"
+    if fire:
+        gesture(int(pad), fire)
+
+
+def poll_presses() -> None:
+    now = time.monotonic()
+    fire = []
+    with press_lock:
+        for pad, p in press.items():
+            if p["count"] and now >= p["deadline"]:
+                fire.append((pad, "tap" if p["count"] == 1 else "double"))
+                p["count"], p["deadline"] = 0, 0
+    for pad, g in fire:
+        gesture(pad, g)
+
+
+gesture_q: queue.Queue = queue.Queue(maxsize=32)
+
+
+def gesture(slot: int, g: str) -> None:
+    """Queue a gesture: Bridge handlers share one dispatch thread, so the work
+    (rendering receipts, starting playback, touching the store) runs elsewhere."""
+    try:
+        gesture_q.put_nowait((slot, g))
+    except queue.Full:
+        log.warning("gesture queue full, dropping %s on slot %d", g, slot + 1)
+
+
+def gesture_worker() -> None:
+    while True:
+        slot, g = gesture_q.get()
+        run_gesture(slot, g)
+
+
+def run_gesture(slot: int, g: str) -> None:
+    """What a press does depends on what's in the slot."""
+    try:
+        _gesture(slot, g)
+    except Exception:  # noqa: BLE001
+        log.exception("gesture %s on slot %d", g, slot)
+    push_state()
+
+
+def _gesture(slot: int, g: str) -> None:
+    log.info("slot %d: %s", slot + 1, g)
+    if recording_slot == QUEUE and g in ("tap", "hold"):
+        listener.finish_now()  # recording into the queue: no slot flashes, so any slot ends it
+        return
+    if slot == recording_slot:
+        if g == "triple":
+            listener.cancel()
+        else:
+            listener.finish_now()  # tap or hold: done talking
+        return
+    memo = store.in_slot(slot)
+    if memo is None:
+        if g == "tap" and recording_slot is None:
+            if not listener.record_now(slot):
+                note_event(f"Slot {slot + 1}: can't record, no microphone ({listener.last_error or listener.device_status})", "error")
+        elif g == "hold":
+            print_agenda()
+        return
+    if player.playing_slot == slot and g == "tap":
+        player.stop()
+        return
+    ringing = (memo.get("alarm") or {}).get("state") == "ringing"
+    if g == "tap":
+        player.stop()
+        if ringing:
+            ack_alarm(memo)
+        play_memo(memo)
+    elif g == "double":
+        player.stop()
+        play_memo(memo, clean=True)
+    elif g == "hold":
+        if ringing:
+            ack_alarm(memo)
+        print_memo(memo, alarm_due=ringing)
+    elif g == "triple":
+        clear_slot(slot)
+
+
+# ---------------------------------------------------------------------------
+# alarms
+# ---------------------------------------------------------------------------
+
+def in_quiet_hours(now: datetime) -> bool:
+    q = str(settings["quiet_hours"]).strip()
+    try:
+        a, b = (datetime.strptime(x.strip(), "%H:%M").time() for x in q.split("-"))
+    except ValueError:
+        return False
+    t = now.time()
+    return a <= t < b if a < b else (t >= a or t < b)
+
+
+def check_alarms() -> None:
+    now = clock.now()
+    for memo in store.all():
+        al = memo.get("alarm") or {}
+        state = al.get("state")
+        if state not in ("pending", "ringing"):
+            continue
+        at = datetime.fromisoformat(al["at"])
+        if state == "pending" and at <= now:
+            if now - at > timedelta(hours=12):
+                memo["alarm"] = {**al, "state": "missed"}  # the board was off; don't ring for yesterday
+                store.save(memo)
+                continue
+            memo["alarm"] = {**al, "state": "ringing", "rings": 0, "last_ring": 0}
+            store.save(memo)
+            note_event(f"Reminder: memo #{memo['number']} (slot {(memo.get('slot') or 0) + 1})", "alarm")
+            if settings["print_on_alarm"]:
+                print_memo(memo, alarm_due=True)
+            al = memo["alarm"]
+        if memo["alarm"]["state"] == "ringing":
+            ring(memo)
+
+
+def ring(memo: dict) -> None:
+    al = memo["alarm"]
+    now = time.time()
+    every = int(settings["alarm_repeat_min"]) * 60
+    if al.get("rings", 0) >= int(settings["alarm_rings"]) or (al.get("rings", 0) and (every == 0 or now - al.get("last_ring", 0) < every)):
+        return
+    al["rings"] = al.get("rings", 0) + 1
+    al["last_ring"] = now
+    store.save(memo)
+    if not settings["alarm_sound"] or in_quiet_hours(clock.now()) or recording_slot is not None:
+        return
+    player.play(fx.announcement(None, "alarm", preset=settings["fx"]), "reminder bell", slot=memo.get("slot"), kind="raw")
+    if settings["alarm_play_memo"]:
+        play_memo(memo)
+
+
+# ---------------------------------------------------------------------------
+# MCU events
+# ---------------------------------------------------------------------------
+
+def on_topology(buttons: int, addrs: str, knob_addrs: str, pixels_addrs: str) -> None:
+    topology["notified_at"] = time.monotonic()
+    topology.update(buttons=int(buttons), addrs=addrs, knobs=len([a for a in knob_addrs.split(",") if a]),
+                    pixels=len([a for a in pixels_addrs.split(",") if a]), sketch=True)
+    note_event(f"Modules: {buttons} Buttons ({int(buttons) * 3} slots), {topology['knobs']} Knob, {topology['pixels']} Pixels")
+    mcu_calls.put(("set_hold_ms", int(settings["hold_ms"])))
+    mcu_calls.put(("set_pixels_brightness", int(settings["pixels_brightness"])))
+    apply_printer_settings()
+
+
+def on_bus(report: str) -> None:
+    topology["bus"] = report
+
+
+def on_enrol(addr: int, state: int) -> None:
+    msgs = {1: f"New module given address 0x{int(addr):02x}: unplug it and plug it back in. Add one module at a time.",
+            2: "", 3: "Every module was sent back to its factory address. Unplug them all, then plug them back in "
+                      "one at a time, in slot order, replugging each when asked."}
+    topology["enrol"] = msgs.get(int(state), "")
+    if topology["enrol"]:
+        note_event(topology["enrol"])
+    push_state()
+
+
+def on_knob_turn(knob: int, steps: int) -> None:
+    if int(knob) == 0:
+        settings.update_from({"volume": settings["volume"] + 2 * int(steps)})
+    else:
+        settings.update_from({"fx_amount": settings["fx_amount"] + 5 * int(steps)})
+    push_state()
+
+
+def on_knob_click(knob: int) -> None:
+    keys = list(fx.PRESETS)
+    i = (keys.index(settings["fx"]) + 1) % len(keys) if settings["fx"] in keys else 0
+    settings.update_from({"fx": keys[i]})
+    note_event(f"Effect: {fx.PRESETS[keys[i]]}")
+    t = np.arange(int(0.6 * fx.SR)) / fx.SR
+    sample = (np.sin(2 * np.pi * 220 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 4 * t)) * 0.3).astype(np.float32)
+    player.stop()
+    player.play(sample, f"fx {keys[i]}", kind="memo")
+
+
+def on_knob_long(knob: int) -> None:
+    settings.update_from({"auto_listen": not settings["auto_listen"]})
+    note_event("Listening " + ("on" if settings["auto_listen"] else "off (press an empty slot to record)"))
+
+
+def logged(fn):
+    def wrapper(*args):
+        try:
+            fn(*args)
+        except Exception:  # noqa: BLE001
+            log.exception("%s%s", fn.__name__, args)
+    return wrapper
+
+
+Bridge.provide("topology", logged(on_topology))
+Bridge.provide("bus", logged(on_bus))
+Bridge.provide("enrol", logged(on_enrol))
+Bridge.provide("pad_down", logged(on_pad_down))
+Bridge.provide("pad_up", logged(on_pad_up))
+Bridge.provide("pad_hold", logged(on_pad_hold))
+Bridge.provide("knob_turn", logged(on_knob_turn))
+Bridge.provide("knob_click", logged(on_knob_click))
+Bridge.provide("knob_long", logged(on_knob_long))
+
+
+# ---------------------------------------------------------------------------
+# Pixels + LED matrix
+# ---------------------------------------------------------------------------
+
+def pixels_frame(t: float) -> list[tuple[int, int, int]]:
+    """8 LEDs. Idle: a proximity meter (lean in until it's full). Recording: ON AIR
+    red with the level. Thinking: amber chase. Printing: white chase. Alarm: orange flash."""
+    lv = listener.levels
+    if recording_slot is not None:
+        n = int(round(np.clip((lv.db - lv.floor) / 40, 0, 1) * 8))
+        pulse = 0.55 + 0.45 * math.sin(t * 6)
+        return [(255, 0, 0) if i < n else (int(80 * pulse), 0, 0) for i in range(8)]
+    if any((m.get("alarm") or {}).get("state") == "ringing" for m in (store.in_slot(s) for s in range(slot_count())) if m):
+        on = int(t * 3) % 2 == 0
+        return [(255, 90, 0) if on else (0, 0, 0)] * 8
+    if processing:
+        i = int(t * 10) % 8
+        return [(255, 140, 0) if k == i else (40, 20, 0) if (k - i) % 8 == 7 else (0, 0, 0) for k in range(8)]
+    if printer.busy or any(v > time.monotonic() for v in printing_slots.values()):
+        i = int(t * 8) % 8
+        return [(200, 200, 200) if k == i else (0, 0, 0) for k in range(8)]
+    if player.busy:
+        i = int(t * 6) % 8
+        return [(0, 60, 255) if k in (i, 7 - i) else (0, 0, 20) for k in range(8)]
+    if not settings["auto_listen"] or lv.state == "off":
+        return [(30, 0, 0)] + [(0, 0, 0)] * 7
+    n = lv.proximity * 8
+    out = []
+    for k in range(8):
+        lit = min(1.0, max(0.0, n - k))
+        col = (0, 255, 40) if k < 5 else (255, 160, 0) if k < 7 else (255, 0, 0)
+        out.append(tuple(int(c * lit) for c in col) if lit > 0 else (0, 6, 2))
+    return out
+
+
+_last_pixels: bytes = b""
+_last_pixels_at = 0.0
+_last_states: bytes = b""
+_last_states_at = 0.0
+_last_frame: bytes = b""
+
+
+def matrix_frame(t: float) -> bytes:
+    """The UNO Q's own 8x13 matrix: proximity bars, or a big dot while recording."""
+    f = bytearray(104)
+    lv = listener.levels
+    if recording_slot is not None:
+        on = int(t * 2) % 2 == 0
+        for y in range(2, 6):
+            for x in range(5, 8):
+                f[y * 13 + x] = 7 if on else 2
+        return bytes(f)
+    cols = int(round(lv.proximity * 13))
+    for x in range(cols):
+        h = 1 + x * 7 // 12
+        for y in range(8 - h, 8):
+            f[y * 13 + x] = 5
+    return bytes(f)
+
+
+# ---------------------------------------------------------------------------
+# main loop
+# ---------------------------------------------------------------------------
+
+_last_alarm_check = 0.0
+_last_printer_begin = 0.0
+_last_topology_poll = 0.0
+_notify_warned = False
+
+
+def poll_topology() -> None:
+    """Ask the sketch for its modules: covers a missed topology notification."""
+    global _notify_warned
+    try:
+        reply = str(Bridge.call("get_topology", timeout=2))
+    except Exception as err:  # noqa: BLE001 - old sketch or MCU busy
+        log.debug("get_topology failed: %s", err)
+        return
+    parts = (reply.split(";") + ["", "", "", "", ""])[:5]
+    try:
+        buttons = int(parts[0])
+    except ValueError:
+        return
+    topology["bus"] = parts[4] or topology["bus"]
+    if buttons != topology["buttons"] or parts[1] != topology["addrs"]:
+        if topology.get("notified_at") and not _notify_warned:
+            _notify_warned = True
+            log.warning("module change seen by polling, not by notification: Bridge notifications may be stuck")
+        on_topology(buttons, parts[1], parts[2], parts[3])
+
+
+def loop() -> None:
+    global _last_pixels, _last_pixels_at, _last_states, _last_states_at, _last_frame, _last_alarm_check, _last_printer_begin
+    global _last_topology_poll
+    now = time.monotonic()
+    t = time.time()
+    while not mcu_calls.empty():
+        name, *args = mcu_calls.get()
+        try:
+            Bridge.call(name, *args, timeout=2)
+        except Exception as err:  # noqa: BLE001
+            log.debug("MCU call %s failed: %s", name, err)
+    poll_presses()
+
+    states = bytes(slot_state(s) for s in range(min(slot_count(), 18)))
+    if states != _last_states or now - _last_states_at > 2.0:
+        try:
+            Bridge.call("set_states", states, timeout=1)
+            _last_states, _last_states_at = states, now
+            if not topology["sketch"]:
+                topology["sketch"] = True
+                apply_printer_settings()
+                mcu_calls.put(("rescan",))
+        except Exception as err:  # noqa: BLE001
+            log.debug("set_states failed: %s", err)
+
+    if topology["pixels"]:
+        frame = bytes(c for px in pixels_frame(t) for c in px) * topology["pixels"]
+        if frame != _last_pixels or now - _last_pixels_at > 3:
+            try:
+                Bridge.call("set_pixels", frame, timeout=1)
+                _last_pixels, _last_pixels_at = frame, now
+            except Exception as err:  # noqa: BLE001
+                log.debug("set_pixels failed: %s", err)
+
+    mf = matrix_frame(t)
+    if mf != _last_frame:
+        try:
+            Bridge.notify("draw", mf)
+            _last_frame = mf
+        except Exception:  # noqa: BLE001
+            pass
+
+    if now - _last_topology_poll > 5.0:
+        _last_topology_poll = now
+        poll_topology()
+
+    if now - _last_alarm_check > 1.0:
+        _last_alarm_check = now
+        check_alarms()
+        fill_from_queue()
+        for s, until in list(printing_slots.items()):
+            if until < now and not printer.busy:
+                printing_slots.pop(s, None)
+        if printer.busy and settings["mute_while_printing"]:
+            listener.mute_for(2)
+    time.sleep(0.04)
+
+
+def user_loop() -> None:
+    try:
+        loop()
+    except Exception:  # noqa: BLE001
+        log.exception("main loop")
+        time.sleep(0.5)
+
+
+# ---------------------------------------------------------------------------
+# web UI
+# ---------------------------------------------------------------------------
+
+_state_due = 0.0
+
+
+def push_state() -> None:
+    try:
+        ui.send_message("state", state())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def memo_view(m: dict | None) -> dict | None:
+    if m is None:
+        return None
+    out = {k: m.get(k) for k in ("id", "number", "slot", "created", "duration", "status", "transcript", "note", "intent",
+                                 "reminder", "alarm", "printed", "played", "trigger", "stt", "tidy_audio")}
+    out["queue_pos"] = store.queue_position(m["id"])
+    al = m.get("alarm") or {}
+    if al.get("state") == "pending":
+        out["alarm_in"] = clockmod.fmt_delta(clock.until(al["at"]))
+        out["alarm_when"] = receipts.describe(datetime.fromisoformat(al["at"]), clock.now())
+    return out
+
+
+def state() -> dict:
+    n = slot_count()
+    return {
+        "slots": [{"slot": s, "state": slot_state(s), "memo": memo_view(store.in_slot(s))} for s in range(n)],
+        "next_slot": next_slot(),
+        "queue": [memo_view(m) for m in store.queued()],
+        "full_slots": settings["full_slots"],
+        "recording": recording_slot,
+        "processing": len(processing) + jobs.qsize(),
+        "topology": topology,
+        "clock": clock.status(),
+        "mic": {"status": listener.device_status, "name": listener.device_name, "error": listener.last_error,
+                "listening": settings["auto_listen"]},
+        "speaker": {"status": player.device_status, "name": player.device_name, "error": player.last_error, "busy": player.busy},
+        "printer": {"device": printer.device, "status": printer.describe_status(), "printed": printer.printed,
+                    "error": printer.last_error, "busy": printer.busy},
+        "stt": {"status": stt.status, "model": stt.model_name, "error": stt.error, "last_s": round(stt.last_seconds, 1)},
+        "llm": tidier.last,
+        "events": events[:15],
+        "disk": store.disk_usage(),
+        "fx": settings["fx"], "volume": settings["volume"],
+    }
+
+
+def api_state() -> dict:
+    return state()
+
+
+def api_settings() -> dict:
+    return {"values": dict(settings), "schema": Settings.schema()}
+
+
+def api_settings_save(body: dict) -> dict:
+    changed = settings.update_from(body or {})
+    if any(k.startswith("printer_") for k in changed):
+        apply_printer_settings()
+    if "hold_ms" in changed:
+        mcu_calls.put(("set_hold_ms", int(settings["hold_ms"])))
+    if "pixels_brightness" in changed:
+        mcu_calls.put(("set_pixels_brightness", int(settings["pixels_brightness"])))
+    if {"max_pause_s", "keep_pause_s", "tidy_audio"} & set(changed) and settings["tidy_audio"]:
+        def recut() -> None:
+            for m in store.all():
+                if m.get("words"):
+                    make_tidy_audio(m)
+        threading.Thread(target=recut, name="recut", daemon=True).start()
+    if "mic_hw_gain" in changed and listener.device_status == "open":
+        from listener import set_hw_gain
+
+        note_event("Mic gain: " + set_hw_gain(listener.device_name, int(settings["mic_hw_gain"])))
+    if "mic_device" in changed:
+        listener.reopen()
+    if {"speaker_device", "speaker_rate"} & set(changed):
+        player.reopen()
+    if "timezone" in changed:
+        clock.tz_name = settings["timezone"]
+    push_state()
+    return {"changed": changed}
+
+
+def api_time(body: dict) -> dict:
+    tz = str(body.get("tz") or "")
+    result = clock.sync(float(body["epoch_ms"]), tz or None, host_set=hostlink.set_time)
+    if result.get("tz"):
+        settings.update_from({"timezone": result["tz"]})
+    if result.get("corrected"):
+        note_event(f"Clock set from your phone ({result['drift_s']:+.0f} s)")
+    return {**result, "clock": clock.status()}
+
+
+def _memo(memo_id: str) -> dict:
+    m = store.get(memo_id)
+    if m is None:
+        raise HTTPException(status_code=404, detail="no such memo")
+    return m
+
+
+def api_memos() -> dict:
+    return {"memos": [memo_view(m) for m in store.all()]}
+
+
+def api_memo(memo_id: str) -> dict:
+    return memo_view(_memo(memo_id))
+
+
+def api_memo_audio(memo_id: str, fx_preset: str = "", original: int = 0) -> Response:
+    m = _memo(memo_id)
+    audio = store.audio(memo_id, tidy=not original and bool(settings["tidy_audio"]))
+    if audio is None:
+        raise HTTPException(status_code=404, detail="recording missing")
+    if fx_preset:
+        audio = fx.process(audio, fx_preset if fx_preset in fx.PRESETS else "intercom", settings["fx_amount"] / 100,
+                           chime_kind=settings["chime"], mains_hz=settings["mains_hz"])
+    name = f"intercom-memo-{m['number']:04d}-{m['created'][:16].replace(':', '').replace('T', '-')}{'' if original else '-tidy'}.wav"
+    return Response(content=wav_bytes(audio), media_type="audio/wav",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+
+def api_memo_receipt(memo_id: str) -> Response:
+    m = _memo(memo_id)
+    img = receipts.memo_receipt(m, clock.now(), settings, queue=queue_info(m))
+    return Response(content=receipts.png(img), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+def api_memo_action(memo_id: str, body: dict) -> dict:
+    m = _memo(memo_id)
+    action = str(body.get("action", ""))
+    if action == "play":
+        play_memo(m, clean=bool(body.get("clean")))
+    elif action == "print":
+        print_memo(m)
+    elif action == "clear" and m.get("slot") is not None:
+        clear_slot(m["slot"])
+    elif action == "clear" and store.queue_position(memo_id):
+        store.unqueue(memo_id)
+        note_event(f"Memo #{m['number']} taken out of the queue (kept in the archive)")
+    elif action == "delete":
+        if m.get("slot") is not None:
+            store.clear_slot(m["slot"])
+        store.delete(memo_id)
+        note_event(f"Memo #{m['number']} deleted")
+    elif action == "assign":
+        store.assign(memo_id, int(body["slot"]))
+    elif action == "edit":
+        note = dict(m.get("note") or {})
+        for k in ("title", "body", "summary"):
+            if k in body:
+                note[k] = str(body[k])[:2000]
+        if "items" in body:
+            note["items"] = [str(i)[:200] for i in body["items"] if str(i).strip()][:40]
+        note["source"] = "edited"
+        m["note"] = note
+        if "alarm_at" in body:
+            if body["alarm_at"]:
+                at = datetime.fromisoformat(str(body["alarm_at"]))
+                m["reminder"] = {**(m.get("reminder") or {"kind": "reminder", "repeat": "", "phrase": "set in the web UI", "vague": False, "spans": []}), "at": at.isoformat()}
+                m["alarm"] = {"state": "pending", "at": at.isoformat(), "rings": 0}
+            else:
+                m["alarm"] = {"state": "none"}
+                m["reminder"] = None
+        store.save(m)
+    elif action == "transcript":
+        m["transcript"] = str(body.get("transcript", ""))[:5000]
+        store.save(m)
+        threading.Thread(target=finish_memo, args=(m, False), daemon=True).start()
+    elif action == "retranscribe":
+        processing.add(memo_id)
+        jobs.put(memo_id)
+    elif action == "ack":
+        ack_alarm(m)
+    else:
+        raise HTTPException(status_code=400, detail=f"unknown action {action!r}")
+    push_state()
+    return {"ok": True, "memo": memo_view(store.get(memo_id))}
+
+
+def api_slot_action(body: dict) -> dict:
+    slot = int(body.get("slot", -1))
+    g = str(body.get("gesture", "tap"))
+    if not 0 <= slot < slot_count() or g not in ("tap", "double", "triple", "hold"):
+        raise HTTPException(status_code=400, detail="bad slot or gesture")
+    gesture(slot, g)
+    return {"ok": True}
+
+
+def api_stop() -> dict:
+    player.stop()
+    if listener.rec is not None:
+        listener.finish_now()
+    return {"ok": True}
+
+
+def api_test(body: dict) -> dict:
+    what = str(body.get("what", ""))
+    if what == "print":
+        printer.submit(receipts.darkness_strip(settings), "test print")
+    elif what == "agenda":
+        print_agenda()
+    elif what == "wifi_card":
+        ssid = str(body.get("ssid", "INTERCOM"))
+        printer.submit(receipts.qr_receipt(f"WIFI:T:WPA;S:{ssid};P:{body.get('password', '')};;",
+                                           [f"# Join {ssid}", "Scan to change settings."], settings), "wifi card")
+    elif what == "bell":
+        player.play(fx.announcement(None, "alarm", preset=settings["fx"]), "test bell", kind="raw")
+    elif what == "chime":
+        player.play(fx.announcement(None, "chime", preset=settings["fx"], chime_kind=settings["chime"]), "test chime", kind="raw")
+    elif what == "fx":
+        latest = next((m for m in store.all() if store.audio_path(m["id"]).exists()), None)
+        if latest:
+            player.play(store.audio(latest["id"]), "fx test", preset=str(body.get("preset") or settings["fx"]))
+        else:
+            t = np.arange(int(1.5 * fx.SR)) / fx.SR
+            player.play((np.sin(2 * np.pi * 200 * t) * 0.3).astype(np.float32), "fx test", preset=str(body.get("preset") or settings["fx"]))
+    elif what == "status":
+        printer.check()
+    else:
+        raise HTTPException(status_code=400, detail="unknown test")
+    return {"ok": True}
+
+
+def api_modules(body: dict) -> dict:
+    action = str(body.get("action", ""))
+    if action == "reset_addresses":
+        mcu_calls.put(("reset_addresses",))
+    elif action == "identify":
+        mcu_calls.put(("identify", int(body.get("addr", 0))))
+    elif action == "rescan":
+        mcu_calls.put(("rescan",))
+    return {"ok": True}
+
+
+def api_archive_zip() -> Response:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        for m in store.all():
+            base = f"memo-{m['number']:04d}-{m['created'][:16].replace(':', '').replace('T', '-')}"
+            z.writestr(base + ".json", json.dumps(m, indent=1))
+            p = store.audio_path(m["id"])
+            if p.exists():
+                z.write(p, base + ".wav")
+    return Response(content=buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="intercom-memos.zip"'})
+
+
+MAX_UPLOAD = 40 * 1024 * 1024
+
+
+def decode_audio(path: str, sr: int) -> np.ndarray:
+    """Any audio file PyAV can open (m4a, webm, ogg, mp3, wav...) as float32 mono at `sr`."""
+    import av
+
+    chunks = []
+    with av.open(path) as container:
+        stream = next(s for s in container.streams if s.type == "audio")
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=sr)
+        for frame in container.decode(stream):
+            for out in resampler.resample(frame):
+                chunks.append(out.to_ndarray().reshape(-1))
+        for out in resampler.resample(None):  # flush
+            chunks.append(out.to_ndarray().reshape(-1))
+    if not chunks:
+        return np.zeros(0, np.float32)
+    return np.concatenate(chunks).astype(np.float32) / 32768.0
+
+
+async def api_upload(request: Request) -> dict:
+    """A voice memo from the browser: a phone recording or any audio file.
+    The body is the file itself; ?slot=N picks the slot (default: the next one)."""
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="empty upload")
+    if len(body) > MAX_UPLOAD:
+        raise HTTPException(status_code=413, detail="that recording is too long (40 MB max)")
+    return await asyncio.to_thread(_import_audio, body, request.query_params.get("slot", ""))
+
+
+def _import_audio(data: bytes, slot_arg: str) -> dict:
+    import tempfile
+
+
+    with tempfile.NamedTemporaryFile(suffix=".audio", dir=DATA) as f:
+        f.write(data)
+        f.flush()
+        try:
+            audio = decode_audio(f.name, fx.SR)
+        except Exception as err:  # noqa: BLE001
+            raise HTTPException(status_code=415, detail=f"can't read that audio: {err}") from err
+    seconds = len(audio) / fx.SR
+    if seconds < 0.5:
+        raise HTTPException(status_code=400, detail="that recording is too short")
+    audio = audio[: int(float(settings["max_memo_s"]) * fx.SR)]
+    if slot_arg.strip():
+        slot = int(slot_arg)
+        if not 0 <= slot < slot_count():
+            raise HTTPException(status_code=400, detail="no such slot")
+    else:
+        slot = next_slot()
+    if slot is None or (slot == recording_slot and slot != QUEUE):
+        raise HTTPException(status_code=409, detail="no free slot right now")
+    target = None if slot == QUEUE else slot
+    old = store.in_slot(target) if target is not None else None
+    memo = store.new_memo(target, audio, clock.now().isoformat(timespec="seconds"),
+                          {"seconds": round(seconds, 2), "trigger": "upload"})
+    if old:
+        note_event(f"Slot {slot + 1}: memo #{old['number']} moved to the archive")
+    where = f"the queue (number {store.queue_position(memo['id'])} in line)" if target is None else f"slot {slot + 1}"
+    note_event(f"Memo #{memo['number']} uploaded into {where} ({seconds:.0f} s)", "saved")
+    processing.add(memo["id"])
+    jobs.put(memo["id"])
+    return {"ok": True, "memo": memo_view(memo)}
+
+
+def api_host() -> dict:
+    return hostlink.status()
+
+
+def api_host_action(body: dict) -> dict:
+    action = str(body.get("action", ""))
+    try:
+        if action == "hotspot":
+            return hostlink.call("POST", "/hotspot", {"on": bool(body.get("on"))}, timeout=45)
+        if action == "scan":
+            return hostlink.call("GET", "/wifi/scan", timeout=45)
+        if action == "connect":
+            return hostlink.call("POST", "/wifi/connect", {"ssid": body.get("ssid", ""), "password": body.get("password", "")})
+    except (ConnectionError, RuntimeError) as err:
+        raise HTTPException(status_code=503, detail=str(err)) from err
+    raise HTTPException(status_code=400, detail="unknown action")
+
+
+def api_preview(body: dict) -> dict:
+    """Try the parser on any text: what the device would make of it."""
+    text = str(body.get("text", ""))[:2000]
+    now = clock.now()
+    intent = parse.parse(text, now, int(settings["later_minutes"]))
+    use_llm = bool(body.get("llm"))
+    note = tidier.tidy(text, intent, {**settings, "llm_enabled": use_llm})
+    slot = next_slot()
+    memo = {"id": "preview", "number": 0, "slot": None if slot == QUEUE else slot, "created": now.isoformat(timespec="seconds"), "duration": 0,
+            "transcript": text, "note": note, "intent": intent.to_dict(), "reminder": asdict(intent.reminder) if intent.reminder else None}
+    queue = {"position": len(store.queue) + 1, "slots": slot_count()} if slot == QUEUE else None
+    import base64
+    png = base64.b64encode(receipts.png(receipts.memo_receipt(memo, now, settings, queue=queue))).decode()
+    return {"intent": intent.to_dict(), "note": note, "receipt": "data:image/png;base64," + png}
+
+
+ui.expose_api("GET", "/api/state", api_state)
+ui.expose_api("GET", "/api/settings", api_settings)
+ui.expose_api("POST", "/api/settings", api_settings_save)
+ui.expose_api("POST", "/api/time", api_time)
+ui.expose_api("GET", "/api/memos", api_memos)
+ui.expose_api("GET", "/api/memo/{memo_id}", api_memo)
+ui.expose_api("GET", "/api/memo/{memo_id}/audio", api_memo_audio)
+ui.expose_api("GET", "/api/memo/{memo_id}/receipt", api_memo_receipt)
+ui.expose_api("POST", "/api/memo/{memo_id}", api_memo_action)
+ui.expose_api("POST", "/api/slot", api_slot_action)
+ui.expose_api("POST", "/api/stop", api_stop)
+ui.expose_api("POST", "/api/test", api_test)
+ui.expose_api("POST", "/api/modules", api_modules)
+ui.expose_api("GET", "/api/archive.zip", api_archive_zip)
+ui.expose_api("POST", "/api/upload", api_upload)
+ui.expose_api("GET", "/api/host", api_host)
+ui.expose_api("POST", "/api/host", api_host_action)
+ui.expose_api("POST", "/api/preview", api_preview)
+ui.on_connect(lambda sid: push_state())
+
+# memos interrupted by a restart pick up where they left off
+for m in store.all():
+    if m.get("status") in ("transcribing", "tidying", "waiting"):
+        processing.add(m["id"])
+        jobs.put(m["id"])
+
+threading.Thread(target=worker, name="memos", daemon=True).start()
+threading.Thread(target=gesture_worker, name="gestures", daemon=True).start()
+if settings["llm_enabled"]:
+    threading.Thread(target=tidier.warm_up, name="llm-warmup", daemon=True).start()
+apply_printer_settings()
+listener.start()
+log.info("INTERCOM: %d memos, %d in slots, data in %s", len(store.all()), len(store.slots), DATA)
+App.run(user_loop=user_loop)

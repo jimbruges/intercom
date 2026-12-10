@@ -1,0 +1,22 @@
+name: INTERCOM
+icon: 📢
+description: >
+  A memo and reminder station with a high-school intercom voice. Speak close to the
+  USB mic and it records a memo into the next Modulino Buttons slot, transcribes it on
+  the board (Whisper), tidies it with the local LLM, and prints it with the date and
+  time on a CSN-A2 thermal printer. Tap a slot to hear it over the "school PA", hold to
+  print it, tap three times to clear it. "Remind me at 3:30..." sets an alarm that
+  flashes the slot. Settings live on a captive-portal web page behind the QR code.
+  Works with no internet once its models are downloaded.
+
+ports: []
+
+bricks:
+  - arduino:web_ui
+  # Tidies transcripts into notes, lists and summaries (Qwen3.5 0.8B on the UNO Q).
+  # Optional: without it notes are cleaned up by rules.
+  - arduino:llm:
+      variables:
+        LLAMA_ARG_CTX_SIZE: "4096"
+  # Speech-to-text on the CPU (arduino:asr needs the Ventuno Q's NPU).
+  - transcriber

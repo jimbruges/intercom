@@ -1,0 +1,12 @@
+data/
+models/
+tools/wifi.local.env
+__pycache__/
+*.pyc
+.DS_Store
+sketch/build/
+*.local.env
+**/local/
+.cache/
+.venv/
+venv/

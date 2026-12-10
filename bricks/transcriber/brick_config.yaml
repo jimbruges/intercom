@@ -1,0 +1,33 @@
+id: transcriber
+name: Transcriber (Whisper, CPU)
+description: >
+  Offline speech-to-text for the UNO Q. Runs OpenAI Whisper through faster-whisper
+  (CTranslate2, int8) on the CPU, because Arduino's arduino:asr brick needs the
+  Ventuno Q's NPU. Takes 16 kHz mono audio and returns the text.
+category: audio
+
+variables:
+  - name: TRANSCRIBER_MODEL
+    default_value: base.en
+    description: >
+      Whisper model size: tiny.en (fastest, ~75 MB), base.en (default, ~145 MB),
+      small.en (best, ~480 MB, about 3x slower than base). Multilingual models
+      (tiny, base, small) work too.
+
+  - name: TRANSCRIBER_LANGUAGE
+    default_value: en
+    description: Language spoken, as an ISO 639-1 code, or "auto" to detect it (multilingual models only).
+
+  - name: TRANSCRIBER_THREADS
+    default_value: "4"
+    description: CPU threads for inference (1-4).
+
+  - name: TRANSCRIBER_BEAM_SIZE
+    default_value: "1"
+    description: >
+      1 = greedy decoding (fastest). 3-5 is slightly more accurate and proportionally slower.
+
+  - name: TRANSCRIBER_MODEL_DIR
+    default_value: /app/models/whisper
+    description: Where the model is cached on the board (downloaded once, then used offline).
+    hidden: true

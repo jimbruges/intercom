@@ -1,0 +1,5 @@
+# Speech-to-text (the transcriber brick). numpy pinned to the App Lab image's own version.
+faster-whisper==1.2.1
+numpy==2.2.6
+# QR codes on receipts
+segno==1.6.6

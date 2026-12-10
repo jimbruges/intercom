@@ -1,0 +1,172 @@
+# INTERCOM
+
+A memo and reminder station for the Arduino UNO Q, with a high-school intercom voice.
+
+Lean in to the mic and talk. INTERCOM records into the next free slot on the Modulino Buttons (that slot flashes while it records), and stops after a 10-second pause. Then, on the board and without internet, it:
+
+1. transcribes the memo (Whisper, through the `transcriber` brick),
+2. works out what you asked for: a reminder, a list, a title, a summary, urgency,
+3. tidies the words with the local LLM (`arduino:llm` brick, Qwen 0.8B),
+4. prints it on the CSN-A2 thermal printer with the date and time.
+
+The memo stays in its slot:
+
+| on a slot | does |
+|---|---|
+| **tap** | play it back over the "school PA" (radio, intercom, megaphone…) |
+| **hold** | print it again |
+| **3 taps** | clear the slot (the recording stays in the archive) |
+| **2 taps** | play it back clean, without the effect |
+| tap an **empty** slot | record into that slot now (tap it again to finish) |
+| hold an **empty** slot | print today's agenda: reminders coming up and what's in each slot |
+
+When every slot is full, what happens next is up to the **When every slot is full** setting (Settings → Slots):
+
+* **Queue** (the default): new memos wait in a queue. Their receipts are marked QUEUED and say where they are in line. They also ask you to listen to a slot and triple-press it to delete it. Once a slot is cleared, the first memo in the queue moves into it (it chimes and the slot flashes). The web UI lists the queue under the slots, and the agenda prints it.
+* **Overwrite**: a new memo goes into the slot holding the **oldest** memo. The older memo isn't lost: it moves to the archive in the web UI, where you can download it or put it back in a slot.
+
+## Things you can say
+
+Commands are recognised by rules, so they always work, even with the LLM switched off. The LLM only rewords the note. Its reply is checked against what you said and thrown away if it invents anything.
+
+| say | you get |
+|---|---|
+| "Remind me **at 3:30** to call mum" · "**in 20 minutes**" · "**tomorrow morning**" · "**on Friday at 6pm**" · "**later**" | an ALARM line with a bell on the receipt. At that time the bell rings, the slot flashes, and a tap plays it / a hold prints it |
+| "Remind me **every weekday at 8**…" · "**every day**" · "**every Monday**" | a repeating reminder |
+| "Set a **timer** for five minutes" | a timer |
+| "**Make a list**: eggs, milk and bread" · "shopping list…" · "**to-do list**" · "**numbered**" | bullets, checkboxes or numbers |
+| "**Title**: party plans…" · "**call it** garden jobs" | a heading on the note |
+| "…**please summarise**" | an IN SHORT box |
+| "**Urgent**…" · "it's **important**" | a hatched URGENT banner |
+| "**print two copies**" · "**don't print** this" | copies / no print |
+| "…**and read it back**" | it plays the memo straight away |
+| phone numbers, email addresses | printed with a phone icon so they stand out |
+
+The web UI's **Try a phrase** box shows what the device makes of any sentence, receipt preview included.
+
+## Hardware
+
+* Arduino UNO Q
+* USB speaker and USB microphone, on a powered USB-C hub. A mic you lean in to works best: the trigger is based on how loud and voiced you are compared with the room.
+  The detector learns how loud background talk (radio, TV, a podcast, people nearby) has been over the last minute, and only starts a memo when you're clearly louder than that: 10 dB by default, "Louder than background talk by" in Settings → Listening. While recording, background talk counts as a pause, so a memo still ends 10 s after you stop. If a speaker right next to the device still starts memos, raise that setting or move the speaker away.
+* Modulino **Buttons**: 3 slots each, chained on the Qwiic connector.
+* CSN-A2 thermal printer (TTL, 9600 baud) on its own 5–9 V 2 A supply
+* Optional: Modulino **Pixels** and Modulino **Knob**
+
+### Which Modulinos
+
+The Qwiic chain has room for about 6 modules. Every Buttons module gives 3 slots, so the question is what's worth a Buttons' place:
+
+* **Pixels: yes.** It's the "lean in" meter. Green bars fill as you get closer, it turns red ON AIR while recording, shows an amber chase while thinking, a white chase while printing, and flashes orange when a reminder is due. Without it you can't tell how close is close enough.
+* **Knob: nice to have.** Turn it for volume, click it to change the effect, hold it to pause listening. All of these are in the web UI too.
+* **Matrix: no.** The UNO Q's own LED matrix already shows the meter and the recording dot.
+
+Recommended: **4 Buttons (12 slots) + Pixels + Knob**, or 5 Buttons + Pixels.
+
+Plug modules in **one at a time, in slot order**. Each new module gets its own address automatically. When the web UI asks, unplug it and plug it back in, then add the next one. "Renumber modules" in System starts over. With no Buttons at all there are 6 virtual slots in the web UI.
+
+### Printer wiring
+
+As in Birdbox, the printer runs from the MCU's Serial3, which is on the header's SCL/SDA pins:
+
+| printer | UNO Q |
+|---|---|
+| RX (yellow) | **D21 / SCL**: MCU TX |
+| TX (green) | D20 / SDA: MCU RX (only needed for paper-out status) |
+| GND (black) | GND, shared with the printer's supply |
+| VH / DTR | the printer's own 5–9 V 2 A supply, **not** the UNO Q's 5 V |
+
+The Modulinos use the separate Qwiic connector (Wire1), so they don't clash with this.
+
+## Enclosure
+
+`enclosure/wall-v7/` is the current case, designed in SolidCraft (`intercom-v7.sc`, plus `intercom-v7-assembly.step` for other CAD tools). It hangs on a wall, or sits on a table on its stand. Every part is a 3MF laid flat on its print face:
+
+| part | notes |
+|---|---|
+| `panel-slope` | speaker grille, "INTERCOM" and the button legend (– tap PLAY, — hold PRINT, – – – triple DELETE) |
+| `panel-top` | the Wi-Fi QR code (the public demo hotspot), "SCAN FOR SETUP", and "MIC" under the mic's USB port |
+| `panel-front` | the Modulino window, with lozenge-shaped Qwiic slots |
+| `panel-bottom` | the paper exit and "PWR" by the power slot |
+| `cheek-left`, `cheek-right`, `backplate`, `printer-frame` | the shell and the printer mount (the CSN-A2 hangs face down) |
+| `nub-feet`, `paper-slide` | the table stand: four round feet, and a toothed slide that turns the paper out through the front |
+
+The lettering is raised flush inside a shallow recess, so you can colour it in with a Sharpie. The stand fixes to the case's own screw bosses with M3 countersunk screws, 22–26 mm long (25 mm is best). A screwdriver with a 20 mm shank reaches them through the feet. The generators that built the stand and the signage are next to the design (`intercom-v7-stand-gen.py`, `intercom-v7-signage-gen.py`).
+
+To emboss your own hotspot's QR code instead of the demo one, put your SSID and password in `tools/wifi.local.env` and run `tools/qr_emboss.py`. Its output goes to a `local/` folder, which git ignores.
+
+Earlier designs (`intercom/`, `wall/`, `wall-v4` … `wall-v6`) are kept for reference.
+
+## Install
+
+1. **Get the board online once.** Speech and LLM models (~300 MB) and Python packages download on the first start. After that it all works offline.
+
+   ```bash
+   adb shell nmcli device wifi connect "<your wifi>" --ask
+   ```
+
+2. **Copy the app** to the board and start it (or open it in App Lab):
+
+   ```bash
+   adb push . /home/arduino/ArduinoApps/intercom
+   ```
+
+   ```bash
+   adb shell arduino-app-cli app start /home/arduino/ArduinoApps/intercom
+   ```
+
+   The first start takes a few minutes. The web UI's System panel shows when Whisper and the LLM are ready.
+
+3. **Optional: the captive-portal hotspot.** On the board, in the app folder, as root:
+
+   ```bash
+   sudo ./host/setup.sh --hotspot-on
+   ```
+
+   This creates a Wi-Fi hotspot (from `tools/wifi.local.env`, or else the public demo credentials in `tools/wifi.env`). Phones that join are sent straight to the settings page. It also installs a small root helper that lets the web UI set the board's clock from your phone and switch between the hotspot and home Wi-Fi. `sudo ./host/setup.sh --uninstall` removes it all.
+
+   The UNO Q has one Wi-Fi radio, so with the hotspot on, the board isn't on your home Wi-Fi.
+
+## Offline time
+
+Reminders need the right time, and the board has no battery-backed clock. Whenever a phone opens the web UI, the page sends the phone's time and timezone. With the host helper installed this sets the system clock. Without it the app keeps its own correction, which lasts until the next reboot. The web UI warns when it isn't sure of the time.
+
+## Web UI
+
+`http://<board>:7000`, or any page at all when you're on the hotspot:
+
+* live mic meter with the trigger level
+* the slots, laid out by module, with what's in each and when its reminder is due
+* each memo: receipt preview, play on the device, play or download in the browser (clean or with the effect), edit the note, list, title, summary or reminder time, fix the transcript and redo the note
+* **Try a phrase**
+* the archive (every recording, including replaced ones) and a zip of everything
+* every setting: trigger sensitivity, pause length, effect and chime, volume, LLM on/off, auto-print, reminder bell repeats, quiet hours, printer darkness/speed/stretch, …
+* system: mic, speaker, printer, models, modules, clock, Wi-Fi, and an activity log
+
+## Layout
+
+```
+app.yaml                 bricks: web_ui, llm, transcriber (custom)
+bricks/transcriber/      faster-whisper on the CPU (arduino:asr needs the Ventuno Q NPU)
+sketch/sketch.ino        Modulino chain with auto-addressing, slot LED animations,
+                         Pixels, LED matrix, thermal printer UART
+python/main.py           glue: gestures, memo pipeline, alarms, web API
+python/listener.py       rolling buffer, proximity/voice trigger, end-of-memo pause
+python/parse.py          reminders, repeats, lists, titles, commands (rules)
+python/tidy.py           LLM prompts + grounding check + rule fallbacks
+python/receipts.py       1-bit receipt layout (384 dots)
+python/printer.py        ESC/POS raster → Bridge → MCU UART (from Birdbox)
+python/fx.py             intercom/radio/walkie/megaphone/telephone + chimes and bell
+python/player.py         USB speaker playback, mic muted while it plays
+python/store.py, clock.py, settings.py, hostlink.py
+host/                    hotspot + captive portal + clock helper (root, outside App Lab)
+assets/                  the web UI (works offline: Socket.IO and fonts are local)
+```
+
+Memos are kept in `data/` inside the app (`memos/*.json`, `audio/*.wav`). Clearing a slot keeps the audio unless "Triple press keeps the recording" is switched off.
+
+## Licence
+
+INTERCOM is released under the [Mozilla Public License 2.0](LICENSE).
+
+Bundled third-party files keep their own licences: the DejaVu fonts in `assets/fonts/` (see `LICENSE-DejaVu.txt`) and Socket.IO in `assets/libs/` (MIT).

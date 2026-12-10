@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2b2a26">
+  <title>INTERCOM</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <div class="grille" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <div>
+        <h1>INTERCOM</h1>
+        <p class="sub">memo &amp; reminder station</p>
+      </div>
+    </div>
+    <div class="top-right">
+      <span id="onair" class="onair">ON AIR</span>
+      <span id="clock" class="clock mono">--:--</span>
+      <span id="conn" class="dot off" title="connection"></span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main>
+    <!-- LISTENING ----------------------------------------------------------->
+    <section class="panel listen">
+      <div class="panel-head">
+        <h2><span class="num">01</span> Listening</h2>
+        <span class="chips">
+          <button id="listen-toggle" class="chip">listening</button>
+          <button id="stop-btn" class="chip">stop</button>
+        </span>
+      </div>
+      <div class="meter" id="meter">
+        <div class="meter-fill" id="meter-fill"></div>
+        <div class="meter-mark" id="meter-mark" title="trigger"></div>
+      </div>
+      <div class="meter-legend mono">
+        <span id="meter-state">idle</span>
+        <span id="meter-db">-- dB</span>
+      </div>
+      <p class="help" id="listen-help">Speak close to the mic to leave a memo. It ends after a pause, or tap the flashing slot.</p>
+    </section>
+
+    <!-- SLOTS --------------------------------------------------------------->
+    <section class="panel">
+      <div class="panel-head">
+        <h2><span class="num">02</span> Slots</h2>
+        <span class="sub mono" id="slots-sub"></span>
+      </div>
+      <div class="slots" id="slots"></div>
+      <div class="queue" id="queue" hidden></div>
+      <p class="help">On the device: <b>tap</b> plays, <b>hold</b> prints, <b>3 taps</b> clears, <b>2 taps</b> plays it without the effect. Tap an empty slot to record into it; hold one to print the day's agenda.</p>
+    </section>
+
+    <!-- MEMO DETAIL --------------------------------------------------------->
+    <section class="panel detail" id="detail" hidden>
+      <div class="panel-head">
+        <h2><span class="num">03</span> <span id="d-title">Memo</span></h2>
+        <button class="chip" id="d-close">close</button>
+      </div>
+      <div class="detail-grid">
+        <div class="receipt-wrap"><img id="d-receipt" alt="receipt preview"></div>
+        <div class="d-body">
+          <div class="row wrap">
+            <button class="btn" data-act="play">Play on device</button>
+            <button class="btn ghost" data-act="play-clean">Play clean</button>
+            <button class="btn" data-act="print">Print</button>
+            <button class="btn ghost" data-act="retranscribe">Transcribe again</button>
+          </div>
+          <div class="row wrap">
+            <audio id="d-audio" controls preload="none"></audio>
+            <label class="mini"><input type="checkbox" id="d-fx"> with effect</label>
+            <a class="btn ghost" id="d-download">Download WAV</a>
+          </div>
+          <label class="field">Title <input id="d-note-title"></label>
+          <label class="field">Note <textarea id="d-note-body" rows="4"></textarea></label>
+          <label class="field">List items (one per line) <textarea id="d-note-items" rows="4"></textarea></label>
+          <label class="field">Summary <textarea id="d-note-summary" rows="2"></textarea></label>
+          <label class="field">Reminder <input type="datetime-local" id="d-alarm"></label>
+          <div class="row wrap">
+            <button class="btn" id="d-save">Save changes</button>
+            <button class="btn ghost" id="d-ack" hidden>Stop the reminder</button>
+            <button class="btn danger" data-act="clear">Clear slot</button>
+            <button class="btn danger ghost" data-act="delete">Delete for good</button>
+          </div>
+          <details class="heard"><summary>What it heard</summary>
+            <textarea id="d-transcript" rows="4"></textarea>
+            <button class="btn ghost" id="d-transcript-save">Use this text instead</button>
+            <p class="help mono" id="d-meta"></p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- TRY IT -------------------------------------------------------------->
+    <section class="panel">
+      <div class="panel-head">
+        <h2><span class="num">04</span> Try a phrase</h2>
+        <label class="mini"><input type="checkbox" id="try-llm"> use the LLM (slow)</label>
+      </div>
+      <p class="help">See what the device makes of a memo without saying it: reminders, lists, titles, summaries.</p>
+      <div class="try">
+        <textarea id="try-text" rows="3">Remind me at half past four to pick up Sam from football. It's urgent.</textarea>
+        <div class="row wrap examples" id="try-examples"></div>
+        <button class="btn" id="try-go">Preview</button>
+        <div class="try-out"><img id="try-receipt" alt=""><pre class="mono" id="try-intent"></pre></div>
+      </div>
+    </section>
+
+    <!-- ARCHIVE ------------------------------------------------------------->
+    <section class="panel">
+      <div class="panel-head">
+        <h2><span class="num">05</span> Archive</h2>
+        <a class="chip" href="/api/archive.zip">download all</a>
+      </div>
+      <p class="help">Every recording stays here, including memos recorded over or cleared from a slot.</p>
+      <div class="row wrap">
+        <label class="btn" for="upload">Add a recording…</label>
+        <input type="file" id="upload" accept="audio/*" hidden>
+        <span class="help" id="upload-note">Record on your phone or pick any voice memo: it goes into the next slot and is printed like one you spoke.</span>
+      </div>
+      <div id="archive" class="archive"></div>
+    </section>
+
+    <!-- SETTINGS ------------------------------------------------------------>
+    <section class="panel">
+      <div class="panel-head"><h2><span class="num">06</span> Settings</h2><span class="sub mono" id="saved-note"></span></div>
+      <div id="settings"></div>
+    </section>
+
+    <!-- SYSTEM -------------------------------------------------------------->
+    <section class="panel">
+      <div class="panel-head"><h2><span class="num">07</span> System</h2></div>
+      <div class="sys" id="sys"></div>
+      <div class="row wrap">
+        <button class="btn ghost" data-test="print">Printer test</button>
+        <button class="btn ghost" data-test="agenda">Print agenda</button>
+        <button class="btn ghost" data-test="chime">Chime</button>
+        <button class="btn ghost" data-test="bell">Reminder bell</button>
+        <button class="btn ghost" data-test="fx">Hear the effect</button>
+        <button class="btn ghost" data-test="status">Ask the printer</button>
+      </div>
+      <h3>Modules</h3>
+      <p class="help" id="mod-help">New Modulinos are picked up automatically. Plug Buttons in one at a time: the order you plug them in is the slot order.</p>
+      <div class="row wrap">
+        <button class="btn ghost" data-mod="rescan">Rescan</button>
+        <button class="btn danger ghost" data-mod="reset_addresses">Renumber modules</button>
+      </div>
+      <h3>Wi-Fi</h3>
+      <div id="wifi"></div>
+      <h3>Activity</h3>
+      <ol class="events mono" id="events"></ol>
+    </section>
+  </main>
+
+  <script src="libs/socket.io.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
