@@ -50,6 +50,20 @@ function renderLevels(l) {
   $("#meter-state").textContent = words[l.state] || l.state;
   $("#meter-db").textContent = `${l.db.toFixed(0)} dB · room ${l.floor.toFixed(0)} · trigger ${l.trigger.toFixed(0)}`;
   $("#onair").classList.toggle("on", l.state === "recording");
+  renderPixels(l.pixels);
+}
+
+function renderPixels(hex) {
+  const box = $("#pixels");
+  box.hidden = !hex;
+  if (!hex) return;
+  if (box.children.length !== 8) box.innerHTML = "<i></i>".repeat(8);
+  for (let i = 0; i < 8; i++) {
+    const [r, g, b] = [0, 2, 4].map((k) => parseInt(hex.substr(i * 6 + k, 2), 16));
+    const lit = Math.max(r, g, b);
+    box.children[i].style.background = lit ? `rgb(${r},${g},${b})` : "";
+    box.children[i].style.boxShadow = lit > 40 ? `0 0 8px rgb(${r},${g},${b})` : "";
+  }
 }
 
 // --- slots ------------------------------------------------------------------

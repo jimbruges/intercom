@@ -32,6 +32,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+import leds
+
 log = logging.getLogger("intercom.listener")
 
 SR = 16000
@@ -45,6 +47,7 @@ class Levels:
     proximity: float = 0.0     # 0..1, 1 = loud and close enough to trigger
     voiced: bool = False
     state: str = "idle"        # idle | armed | recording | muted | off
+    bands: np.ndarray | None = None  # dBFS of 8 speech bands (leds.py), for the Pixels' EQ
 
 
 def _db(x: float) -> float:
@@ -324,6 +327,7 @@ class Listener:
 
         muted = time.monotonic() < self._mute_until
         levels, start = self.detector.step(x, recording=self.rec is not None)
+        levels.bands = leds.band_levels(x, SR)
         if self.rec is not None:
             self.rec.blocks.append(x)
             if self.detector.still_talking(levels.db, levels.voiced) and not muted:

@@ -178,3 +178,7 @@ details.group > summary { cursor: pointer; font: 700 14px var(--cond); text-tran
 .queue .q-head { font-weight: 700; margin-bottom: 6px; }
 .queue .q-row { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; cursor: pointer; }
 .queue .q-row .meta { opacity: .6; font-size: .85em; min-width: 2.2em; }
+
+/* the Modulino Pixels, mirrored live */
+.pixels { display: flex; gap: 6px; margin-top: 8px; }
+.pixels i { flex: 1; height: 10px; border-radius: 5px; background: var(--slot-empty); border: 1px solid var(--line); transition: background .08s; }

@@ -16,6 +16,7 @@ import time
 import numpy as np
 
 import fx
+import leds
 
 IDLE_CLOSE_S = 3.0  # close the speaker this long after the last sound
 IDLE_LEVEL_EVERY_S = 10.0  # look for a (re)plugged speaker, which comes back at its own default
@@ -91,6 +92,7 @@ class Player:
         self._spk = None
         self._spk_key = None
         self._hw_set: int | None = None  # the hardware volume sent since the speaker opened
+        self._eq: tuple[float, np.ndarray, float] | None = None  # (started, 8-band dB per frame, frame s)
         self._stop_now = threading.Event()
         self._idle_since = time.monotonic()
         self._idle_level_at = 0.0
@@ -151,6 +153,15 @@ class Player:
     @property
     def busy(self) -> bool:
         return self.current is not None or not self.jobs.empty()
+
+    def eq_now(self) -> np.ndarray | None:
+        """The 8-band levels (dBFS) of what's coming out of the speaker right now."""
+        eq = self._eq
+        if eq is None or self.current is None:
+            return None
+        started, frames, frame_s = eq
+        i = int((time.monotonic() - started) / frame_s)
+        return frames[i] if 0 <= i < len(frames) else None
 
     def reopen(self) -> None:
         self._spk_key = None
@@ -235,18 +246,29 @@ class Player:
         y = self.render(job)
         spk = self._open()
         rate = self._spk_key[1]
-        y = resample(y, job.get("sr", SR_IN), rate) * volume_gain(int(self.s.get("volume", 80)))
-        pcm = (np.clip(y, -1, 1) * 32767).astype(np.int16)
+        sr_in = job.get("sr", SR_IN)
+        frame = int(sr_in * CHUNK_S)
+        frames = np.array([leds.band_levels(y[i:i + frame], sr_in) for i in range(0, len(y), frame)]) if len(y) else None
+        pcm = resample(y, sr_in, rate).astype(np.float32)  # volume goes on block by block, so the Knob works mid-sound
         step = int(rate * CHUNK_S)
         if self.listener is not None:
             self.listener.mute_for(len(pcm) / rate + 2)
         self._hw_level(min(HW_VOLUME_CAP, int(self.s.get("speaker_hw_volume", 55))))
         log.info("playing %s (%.1f s)", job["label"], len(pcm) / rate)
         # a little silence first: some USB speakers wake up with a click and eat the start
-        lead = np.zeros(int(rate * 0.15), np.int16)
+        lead = np.zeros(int(rate * 0.15), np.float32)
+        self._eq = None
+        first = True
         for block in (lead, *[pcm[i:i + step] for i in range(0, len(pcm), step)]):
             if self._stop_now.is_set():
                 log.info("stopped %s", job["label"])
                 break
-            if len(block):
-                spk.play(block)
+            if not len(block):
+                continue
+            g = volume_gain(int(self.s.get("volume", 80)))
+            spk.play((np.clip(block * g, -1, 1) * 32767).astype(np.int16))
+            if first:  # the speaker starts as the first block goes in; the sound follows the lead
+                first = False
+                if frames is not None:
+                    self._eq = (time.monotonic() + len(lead) / rate, frames, CHUNK_S)
+        self._eq = None

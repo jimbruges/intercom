@@ -44,6 +44,7 @@ import audioedit
 import clock as clockmod
 import fx
 import hostlink
+import leds
 import parse
 import receipts
 from listener import Levels, Listener
@@ -200,14 +201,17 @@ def on_rec_discard(slot: int, reason: str) -> None:
 
 
 def on_levels(lv: Levels) -> None:
-    global _levels_sent
+    global _levels_sent, _eq_mic_heights
+    if lv.bands is not None:
+        _eq_mic_heights = _eq_mic_scale(lv.bands)
     now = time.monotonic()
     if now - _levels_sent > 0.2:
         _levels_sent = now
         try:
             ui.send_message("levels", {"db": round(lv.db, 1), "floor": round(lv.floor, 1), "proximity": round(lv.proximity, 2),
                                        "voiced": lv.voiced, "state": lv.state, "trigger": round(listener.detector.thresholds()[0], 1),
-                                       "seconds": round(listener.rec.seconds, 1) if listener.rec else 0})
+                                       "seconds": round(listener.rec.seconds, 1) if listener.rec else 0,
+                                       "pixels": _last_pixels[:24].hex() if topology["pixels"] else ""})
         except Exception:  # noqa: BLE001 - no browser connected
             pass
 
@@ -623,26 +627,47 @@ def on_enrol(addr: int, state: int) -> None:
 
 
 def on_knob_turn(knob: int, steps: int) -> None:
+    """Turn: volume (a second Knob: effect amount). The Pixels show the level in white."""
     if int(knob) == 0:
         settings.update_from({"volume": settings["volume"] + 2 * int(steps)})
+        moments["volume"] = time.monotonic()
+        _volume_tick.set()
     else:
         settings.update_from({"fx_amount": settings["fx_amount"] + 5 * int(steps)})
     push_state()
 
 
+_volume_tick = threading.Event()
+
+
+def volume_ticker() -> None:
+    """Once the Knob stops turning, a short blip at the new volume, unless something's playing already."""
+    while True:
+        _volume_tick.wait()
+        while time.monotonic() - moments["volume"] < 0.35:
+            time.sleep(0.05)
+        _volume_tick.clear()
+        if not player.busy and recording_slot is None:
+            player.play(fx.announcement(None, "chime", preset=settings["fx"], chime_kind="dingdong")[: int(0.25 * fx.SR)],
+                        "volume blip", kind="raw")
+
+
+_last_summary = 0.0
+
+
 def on_knob_click(knob: int) -> None:
-    keys = list(fx.PRESETS)
-    i = (keys.index(settings["fx"]) + 1) % len(keys) if settings["fx"] in keys else 0
-    settings.update_from({"fx": keys[i]})
-    note_event(f"Effect: {fx.PRESETS[keys[i]]}")
-    t = np.arange(int(0.6 * fx.SR)) / fx.SR
-    sample = (np.sin(2 * np.pi * 220 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 4 * t)) * 0.3).astype(np.float32)
-    player.stop()
-    player.play(sample, f"fx {keys[i]}", kind="memo")
+    """Press: print the summary (reminders coming up, every slot, the queue)."""
+    global _last_summary
+    if time.monotonic() - _last_summary < 4:  # a double press doesn't print it twice
+        return
+    _last_summary = time.monotonic()
+    note_event("Knob: printing the summary")
+    print_agenda()
 
 
 def on_knob_long(knob: int) -> None:
     settings.update_from({"auto_listen": not settings["auto_listen"]})
+    moments["listen"] = time.monotonic()
     note_event("Listening " + ("on" if settings["auto_listen"] else "off (press an empty slot to record)"))
 
 
@@ -670,35 +695,50 @@ Bridge.provide("knob_long", logged(on_knob_long))
 # Pixels + LED matrix
 # ---------------------------------------------------------------------------
 
-def pixels_frame(t: float) -> list[tuple[int, int, int]]:
-    """8 LEDs. Idle: a proximity meter (lean in until it's full). Recording: ON AIR
-    red with the level. Thinking: amber chase. Printing: white chase. Alarm: orange flash."""
-    lv = listener.levels
-    if recording_slot is not None:
-        n = int(round(np.clip((lv.db - lv.floor) / 40, 0, 1) * 8))
-        pulse = 0.55 + 0.45 * math.sin(t * 6)
-        return [(255, 0, 0) if i < n else (int(80 * pulse), 0, 0) for i in range(8)]
-    if any((m.get("alarm") or {}).get("state") == "ringing" for m in (store.in_slot(s) for s in range(slot_count())) if m):
-        on = int(t * 3) % 2 == 0
-        return [(255, 90, 0) if on else (0, 0, 0)] * 8
-    if processing:
-        i = int(t * 10) % 8
-        return [(255, 140, 0) if k == i else (40, 20, 0) if (k - i) % 8 == 7 else (0, 0, 0) for k in range(8)]
+def pipeline_stage() -> str | None:
+    """Which part of a memo's journey is running, for the Pixels: the latest one wins."""
     if printer.busy or any(v > time.monotonic() for v in printing_slots.values()):
-        i = int(t * 8) % 8
-        return [(200, 200, 200) if k == i else (0, 0, 0) for k in range(8)]
-    if player.busy:
-        i = int(t * 6) % 8
-        return [(0, 60, 255) if k in (i, 7 - i) else (0, 0, 20) for k in range(8)]
-    if not settings["auto_listen"] or lv.state == "off":
-        return [(30, 0, 0)] + [(0, 0, 0)] * 7
-    n = lv.proximity * 8
-    out = []
-    for k in range(8):
-        lit = min(1.0, max(0.0, n - k))
-        col = (0, 255, 40) if k < 5 else (255, 160, 0) if k < 7 else (255, 0, 0)
-        out.append(tuple(int(c * lit) for c in col) if lit > 0 else (0, 6, 2))
-    return out
+        return "printing"
+    if not processing and not jobs.qsize():
+        return None
+    statuses = {(store.get(mid) or {}).get("status") for mid in list(processing)}
+    for name in ("tidying", "transcribing", "waiting"):
+        if name in statuses:
+            return name
+    return "transcribing"
+
+
+_eq_mic = leds.Smoother()
+_eq_mic_scale = leds.AutoEq()
+_eq_mic_heights = np.zeros(leds.N)  # updated on every mic block, so its noise floor keeps up
+_eq_out = leds.Smoother()
+moments = {"volume": 0.0, "listen": 0.0}  # when the Knob last changed these (monotonic)
+VOLUME_SHOW_S = 1.5
+
+
+def pixels_frame(t: float) -> list[tuple[int, int, int]]:
+    """8 LEDs: off at idle, an EQ when someone talks or something plays, a warm
+    animation for each stage of a memo, white for the Knob's volume (leds.py)."""
+    now = time.monotonic()
+    if now - moments["volume"] < VOLUME_SHOW_S:
+        return leds.volume(settings["volume"])
+    if now - moments["listen"] < 1.2:
+        return leds.sweep(now - moments["listen"], bool(settings["auto_listen"]))
+    if any((m.get("alarm") or {}).get("state") == "ringing" for m in (store.in_slot(s) for s in range(slot_count())) if m):
+        return leds.alarm(t)
+    lv = listener.levels
+    if recording_slot is not None or lv.state == "armed":
+        h = _eq_mic(_eq_mic_heights)
+        return leds.eq(h, recording=recording_slot is not None, t=t)
+    _eq_mic.reset()
+    out = player.eq_now() if player.busy else None
+    if out is not None:
+        return leds.eq_playback(_eq_out(np.clip((out + 52) / 40, 0, 1)))
+    _eq_out.reset()
+    st = pipeline_stage()
+    if st:
+        return leds.stage(st, t)
+    return [leds.OFF] * leds.N
 
 
 _last_pixels: bytes = b""
@@ -871,6 +911,7 @@ def state() -> dict:
         "events": events[:15],
         "disk": store.disk_usage(),
         "fx": settings["fx"], "volume": settings["volume"],
+        "pixels": _last_pixels.hex() if topology["pixels"] else "",
     }
 
 
@@ -1204,6 +1245,7 @@ for m in store.all():
 
 threading.Thread(target=worker, name="memos", daemon=True).start()
 threading.Thread(target=gesture_worker, name="gestures", daemon=True).start()
+threading.Thread(target=volume_ticker, name="volume-blip", daemon=True).start()
 if settings["llm_enabled"]:
     threading.Thread(target=tidier.warm_up, name="llm-warmup", daemon=True).start()
 apply_printer_settings()
