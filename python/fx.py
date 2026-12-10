@@ -145,6 +145,38 @@ def compress(x: np.ndarray, sr: int, threshold_db: float = -30, ratio: float = 4
     return (xp * gi)[: len(x)].astype(np.float32)
 
 
+def loudness_db(x: np.ndarray, sr: int = SR) -> float:
+    """RMS over the 50 ms frames that carry sound, so pauses don't count."""
+    hop = max(1, int(0.05 * sr))
+    if len(x) < hop:
+        return -90.0
+    r = np.sqrt(np.mean(x[: len(x) // hop * hop].reshape(-1, hop) ** 2, axis=1) + 1e-12)
+    r = r[r > r.max() * 0.1]
+    return float(20 * np.log10(np.sqrt(np.mean(r ** 2)) + 1e-12))
+
+
+def louder(x: np.ndarray, sr: int = SR, gain_db: float = 6.0) -> np.ndarray:
+    """Raise the loudness by `gain_db` without raising the peaks: a compressor
+    (envelope, so the waveform isn't clipped) with make-up gain, then the soft
+    limiter for the odd fast peak, compressing harder until the target is met.
+    The speaker's own volume stays below where it distorts."""
+    if len(x) == 0 or gain_db <= 0:
+        return x
+    peak = float(np.max(np.abs(x)))
+    if peak < 1e-6:
+        return x
+    target = loudness_db(x, sr) + gain_db
+    ceiling = max(peak, 0.9)
+    y = compress(x, sr, threshold_db=20 * np.log10(peak) - 14, ratio=4.0, attack_s=0.002, release_s=0.15)
+    for _ in range(3):  # the limiter takes a little back each time: aim again
+        z = limit(y * 10 ** ((target - loudness_db(y, sr)) / 20), ceiling)
+        short = target - loudness_db(z, sr)
+        if short < 0.3:
+            break
+        y = y * 10 ** (short / 20)
+    return z
+
+
 def noise(n: int, sr: int, lo: float, hi: float, gain: float, seed: int = 3) -> np.ndarray:
     rng = np.random.default_rng(seed)
     return band(rng.standard_normal(n).astype(np.float32), lo, hi, sr) * gain

@@ -76,49 +76,15 @@ def _black_rows(image: Image.Image) -> tuple[bytes, int, int]:
     return bytes(b ^ 0xFF for b in img.tobytes()), (img.width + 7) // 8, img.height
 
 
-def raster_gs_v0(image: Image.Image, blank_feed: float | None = None) -> bytes:
-    """GS v 0: the modern ESC/POS raster command.
-
-    blank_feed: send runs of blank rows as a paper feed (ESC J, 3 bytes) instead of
-    48 bytes a row: about a third less to send at 9600 baud. The value is dots of
-    feed per raster row (100 / stretch on a printer whose raster rows are short)."""
+def raster_gs_v0(image: Image.Image) -> bytes:
+    """GS v 0: the modern ESC/POS raster command."""
     data, width_bytes, height = _black_rows(image)
     out = bytearray()
-
-    def band(top: int, end: int) -> None:
-        for t in range(top, end, BAND_ROWS):
-            rows = min(BAND_ROWS, end - t)
-            out.extend(b"\x1dv0\x00" + bytes((width_bytes & 0xFF, width_bytes >> 8, rows & 0xFF, rows >> 8))
-                       + data[t * width_bytes:(t + rows) * width_bytes])
-
-    if not blank_feed:
-        band(0, height)
-        return bytes(out)
-    blank = bytes(width_bytes)
-    is_blank = [data[r * width_bytes:(r + 1) * width_bytes] == blank for r in range(height)]
-    r = start = 0
-    owed = 0.0  # rounding carried from gap to gap, so whole-dot feeds never drift
-    while r < height:
-        if is_blank[r]:
-            e = r
-            while e < height and is_blank[e]:
-                e += 1
-            if e - r >= MIN_BLANK_RUN:
-                band(start, r)
-                want = (e - r) * blank_feed + owed
-                dots = round(want)
-                owed = want - dots
-                out.extend(feed(dots))
-                start = r = e
-                continue
-            r = e
-        else:
-            r += 1
-    band(start, height)
+    for top in range(0, height, BAND_ROWS):
+        rows = min(BAND_ROWS, height - top)
+        band = data[top * width_bytes:(top + rows) * width_bytes]
+        out += b"\x1dv0\x00" + bytes((width_bytes & 0xFF, width_bytes >> 8, rows & 0xFF, rows >> 8)) + band
     return bytes(out)
-
-
-MIN_BLANK_RUN = 6               # shorter gaps aren't worth a feed command
 
 
 DC2_BUFFER = 256                # bytes the CSN-A2 can take in one DC2 * block without a handshake line
@@ -206,14 +172,11 @@ RASTER_MODES = {"esc_k": raster_esc_k, "gs_v0": raster_gs_v0, "esc_star": raster
                 "dc2_star": raster_dc2_star}
 
 
-def raster(image: Image.Image, mode: str = "gs_v0", spacing: int = 24, reverse: bool = True,
-           blank_feed: float | None = None) -> bytes:
+def raster(image: Image.Image, mode: str = "gs_v0", spacing: int = 24, reverse: bool = True) -> bytes:
     if mode == "esc_star":
         return raster_esc_star(image, spacing)
     if mode == "esc_k":
         return raster_esc_k(image, reverse)
-    if mode == "gs_v0" and blank_feed:
-        return raster_gs_v0(image, blank_feed)
     return RASTER_MODES.get(mode, raster_gs_v0)(image)
 
 
@@ -242,7 +205,6 @@ class Printer:
         self.flip = False               # turn the whole receipt 180° (it comes out the other way round)
         self.heat_time = 0              # ESC 7 heating time (darkness); 0 = leave the printer's own setting
         self.stretch = 100              # vertical scale in %, for printers whose paper step is short or long (CSN-A2: ~136)
-        self.fast_blank = True          # blank rows as paper feeds (raster_gs_v0)
         self.status: int | None = None  # last ESC/POS status byte over serial, -1 = no reply
         self.last_error: str | None = None
         self.printed = 0
@@ -339,9 +301,8 @@ class Printer:
             content = content.convert("1").resize((content.width, height), Image.NEAREST)
         if self.flip and not isinstance(content, bytes):
             content = content.rotate(180)
-        body = content if isinstance(content, bytes) else raster(
-            content, mode or self.raster_mode, self.line_spacing, self.reverse,
-            blank_feed=100 / self.stretch if self.fast_blank else None)
+        body = content if isinstance(content, bytes) else raster(content, mode or self.raster_mode,
+                                                                 self.line_spacing, self.reverse)
         darkness = heat(self.heat_time) if self.heat_time else b""
         payload = ESC_INIT + darkness + body + (feed(self.feed_mm * 8) if tear else b"")
         try:

@@ -20,6 +20,7 @@ import leds
 
 IDLE_CLOSE_S = 3.0  # close the speaker this long after the last sound
 IDLE_LEVEL_EVERY_S = 10.0  # look for a (re)plugged speaker, which comes back at its own default
+LOUDNESS_BOOST_DB = 6.0    # fx.louder: twice as loud at full volume as plain peak-normalised audio
 HW_VOLUME_CAP = 85         # % this speaker's own volume never goes above (its top end distorts)
 
 
@@ -201,7 +202,8 @@ class Player:
             preset = job.get("preset") or str(self.s.get("fx", "intercom"))
             x = fx.process(x, preset, float(self.s.get("fx_amount", 70)) / 100, job.get("sr", SR_IN),
                            str(self.s.get("chime", "school")), float(self.s.get("mains_hz", 50)))
-        return x
+        # +6 dB of loudness at the top of the range, peaks unchanged (the Knob turns it down from there)
+        return fx.louder(np.asarray(x, np.float32), job.get("sr", SR_IN), LOUDNESS_BOOST_DB)
 
     def _run(self) -> None:
         # open the speaker once so we know its name and can set its volume to 0

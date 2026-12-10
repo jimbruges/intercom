@@ -66,7 +66,6 @@ SPEC: dict[str, tuple] = {
     "printer_stretch": (int, 136, "Printing", "Vertical scale (%)", "The CSN-A2 squashes images; print the test and set width / height x 100.", {"min": 50, "max": 200, "step": 1}),
     "printer_feed_mm": (int, 42, "Printing", "Feed after a receipt (mm)", "", {"min": 0, "max": 80, "step": 1}),
     "printer_flip": (bool, True, "Printing", "Turn receipts upside down", "", {}),
-    "printer_fast_blank": (bool, True, "Printing", "Feed past blank space", "Sends gaps in a receipt as a paper feed instead of blank image rows: about a third less to send, so receipts print sooner. Turn off if the gaps come out a different size from the preview.", {}),
     "printer_rate": (int, 0, "Printing", "Send rate limit (bytes/s)", "0 = as fast as the baud rate. Lower it if long receipts print garbage.", {"min": 0, "max": 2000, "step": 50}),
     # --- reminders -----------------------------------------------------------
     "alarm_sound": (bool, True, "Reminders", "Ring the bell", "", {}),

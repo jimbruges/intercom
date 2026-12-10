@@ -236,7 +236,6 @@ def apply_printer_settings() -> None:
     printer.stretch = int(settings["printer_stretch"])
     printer.feed_mm = int(settings["printer_feed_mm"])
     printer.flip = bool(settings["printer_flip"])
-    printer.fast_blank = bool(settings["printer_fast_blank"])
     mcu_calls.put(("printer_begin", printer.baud, printer.uart))
     mcu_calls.put(("printer_set_rate", int(settings["printer_rate"])))
 
@@ -370,11 +369,13 @@ def finish_memo(memo: dict, reprint: bool) -> None:
         note_event(f"Memo #{memo['number']}: {intent.reminder.kind} set for {receipts.describe(datetime.fromisoformat(intent.reminder.at), clock.now())}", "alarm")
     memo["status"] = "ready"
     store.save(memo)
-    processing.discard(memo["id"])
-    push_state()
-    if reprint and settings["auto_print"] and not intent.no_print:
-        for _ in range(intent.copies):
-            print_memo(memo)
+    try:
+        if reprint and settings["auto_print"] and not intent.no_print:
+            for _ in range(intent.copies):
+                print_memo(memo)  # drawing the receipt takes a moment: the memo stays "in progress" till it's queued
+    finally:
+        processing.discard(memo["id"])
+        push_state()
     if intent.announce or settings["announce_new"]:
         play_memo(memo)
 
@@ -744,8 +745,17 @@ def on_knob_click(knob: int) -> None:
 
 
 def on_knob_long(knob: int) -> None:
+    """Hold: pause listening, or start again. A red / green sweep, a falling / rising
+    blip, and while paused the first Pixel stays dim red."""
     settings.update_from({"auto_listen": not settings["auto_listen"]})
     moments["listen"] = time.monotonic()
+    on = bool(settings["auto_listen"])
+    t = np.arange(int(0.09 * fx.SR)) / fx.SR
+    env = np.sin(np.pi * t / t[-1]) * 0.35
+    notes = (660, 990) if on else (990, 660)
+    blip = np.concatenate([np.sin(2 * np.pi * f * t) * env for f in notes]).astype(np.float32)
+    player.stop()
+    player.play(blip, "listening on blip" if on else "listening off blip", kind="raw")
     note_event("Listening " + ("on" if settings["auto_listen"] else "off (press an empty slot to record)"))
 
 
@@ -773,8 +783,7 @@ Bridge.provide("knob_long", logged(on_knob_long))
 # Pixels + LED matrix
 # ---------------------------------------------------------------------------
 
-def pipeline_stage() -> str | None:
-    """Which part of a memo's journey is running, for the Pixels: the latest one wins."""
+def _pipeline_stage() -> str | None:
     if printer.busy or any(v > time.monotonic() for v in printing_slots.values()):
         return "printing"
     if not processing and not jobs.qsize():
@@ -784,6 +793,24 @@ def pipeline_stage() -> str | None:
         if name in statuses:
             return name
     return "transcribing"
+
+
+_stage_last = (None, 0.0)  # (stage, when last seen), to bridge the moment between two stages
+STAGE_HOLD_S = 1.5
+
+
+def pipeline_stage() -> str | None:
+    """Which part of a memo's journey is running, for the Pixels. A blink of nothing
+    between two stages keeps showing the last one, so the animation never drops out."""
+    global _stage_last
+    st = _pipeline_stage()
+    now = time.monotonic()
+    if st:
+        _stage_last = (st, now)
+        return st
+    if _stage_last[0] and now - _stage_last[1] < STAGE_HOLD_S:
+        return _stage_last[0]
+    return None
 
 
 _eq_mic = leds.Smoother()
@@ -809,13 +836,16 @@ def pixels_frame(t: float) -> list[tuple[int, int, int]]:
         h = _eq_mic(_eq_mic_heights)
         return leds.eq(h, recording=recording_slot is not None, t=t)
     _eq_mic.reset()
+    st = pipeline_stage()  # a memo on its way: its stage runs unbroken (only a new recording interrupts)
+    if st:
+        _eq_out.reset()
+        return leds.stage(st, t)
     out = player.eq_now() if player.busy else None
     if out is not None:
         return leds.eq_playback(_eq_out(np.clip((out + 52) / 40, 0, 1)))
     _eq_out.reset()
-    st = pipeline_stage()
-    if st:
-        return leds.stage(st, t)
+    if not settings["auto_listen"]:
+        return leds.paused(t)
     return [leds.OFF] * leds.N
 
 

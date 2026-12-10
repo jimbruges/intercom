@@ -3,11 +3,12 @@
     idle                      off
     someone speaking close    EQ of the mic, 8 bands (dimmer until it records)
     recording                 EQ of the mic over a faint red ON AIR glow
-    waiting for the model     deep red breathing
-    transcribing              amber comet
-    tidying (the LLM)         rose ping-pong
-    printing                  gold segments marching out, like the paper
-    playing                   EQ of what's playing, warm white
+    waiting for the model     a deep red pulse running along the strip (slower)
+    transcribing              an amber pulse
+    tidying (the LLM)         a red-orange pulse
+    printing                  a gold pulse
+    playing                   EQ of what's playing, warm white (unless a memo is on its way)
+    listening paused          the first LED dim red
     reminder ringing          orange flash
     knob turned               white bar: the volume, for a moment
     listening on / off        a green / red sweep, for a moment
@@ -110,49 +111,40 @@ def eq_playback(heights: np.ndarray) -> Frame:
     return [_scale(warm_white, h ** 0.9) if h > 0.04 else OFF for h in heights]
 
 
-# --- the pipeline, each stage its own warm colour and motion -----------------
+# --- the pipeline: one colour per stage, one pulse running along the strip ----
 
-AMBER = (255, 120, 0)
-ROSE = (255, 25, 60)
-GOLD = (255, 170, 10)
-DEEP_RED = (200, 10, 0)
+AMBER = (255, 110, 0)
+RED_ORANGE = (255, 35, 0)
+GOLD = (255, 185, 0)
+DEEP_RED = (170, 0, 0)
 
 
-def comet(t: float, colour, speed: float = 9.0, tail: int = 3) -> Frame:
-    head = (t * speed) % N
+def pulse(t: float, colour, period: float = 1.3, width: float = 1.3, base: float = 0.08) -> Frame:
+    """A soft pulse moving left to right at a steady speed, wrapping round so the
+    strip is never dark, over a faint glow of the same colour."""
+    head = (t / period) % 1.0 * N
     out = []
     for k in range(N):
-        d = (head - k) % N
-        out.append(_scale(colour, 1 - d / (tail + 1)) if d < tail + 1 else OFF)
+        d = min(abs(k - head), N - abs(k - head))  # around the ring, so the wrap is seamless
+        out.append(_scale(colour, max(base, math.exp(-(d / width) ** 2))))
     return out
 
 
-def ping_pong(t: float, colour, speed: float = 7.0) -> Frame:
-    p = (t * speed) % (2 * (N - 1))
-    pos = p if p < N - 1 else 2 * (N - 1) - p
-    return [_scale(colour, 1 - abs(k - pos) / 1.6) for k in range(N)]
-
-
-def march(t: float, colour, speed: float = 6.0) -> Frame:
-    off = t * speed
-    return [_scale(colour, 1.0 if int(k - off) % 4 < 2 else 0.12) for k in range(N)]
-
-
-def breathe(t: float, colour, period: float = 2.4) -> Frame:
-    k = 0.15 + 0.85 * (0.5 - 0.5 * math.cos(2 * math.pi * t / period))
-    return [_scale(colour, k)] * N
-
-
 STAGES = {
-    "waiting": lambda t: breathe(t, DEEP_RED),
-    "transcribing": lambda t: comet(t, AMBER),
-    "tidying": lambda t: ping_pong(t, ROSE),
-    "printing": lambda t: march(t, GOLD),
+    "waiting": lambda t: pulse(t, DEEP_RED, period=2.2),
+    "transcribing": lambda t: pulse(t, AMBER),
+    "tidying": lambda t: pulse(t, RED_ORANGE),
+    "printing": lambda t: pulse(t, GOLD),
 }
 
 
 def stage(name: str, t: float) -> Frame:
     return STAGES.get(name, STAGES["transcribing"])(t)
+
+
+def paused(t: float) -> Frame:
+    """Listening paused (Knob hold): the first LED glows dim red."""
+    return [_scale((255, 0, 0), 0.4 + 0.1 * math.sin(t * 2))] + [OFF] * (N - 1)
 
 
 # --- moments ------------------------------------------------------------------
