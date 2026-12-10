@@ -2,24 +2,27 @@
 # INTERCOM board setup: run once on the UNO Q, as root, from the app folder.
 #
 #   cd ~/ArduinoApps/intercom && sudo ./host/setup.sh            # install, hotspot configured but off
-#   sudo ./host/setup.sh --hotspot-on                            # ...and switch to the hotspot now
-#   sudo ./host/setup.sh --hotspot-off                           # back to your saved Wi-Fi (no reinstall)
+#   sudo ./host/setup.sh --hotspot-on                            # ...and turn the hotspot on now
+#   sudo ./host/setup.sh --hotspot-off                           # turn it off (no reinstall)
 #   sudo ./host/setup.sh --uninstall
 #   sudo SSID=MY-INTERCOM PASSWORD=secret123 ./host/setup.sh     # other credentials
 #
 # What it sets up (all removed again with --uninstall):
-#   * a NetworkManager access point, "intercom-ap", with the SSID and password
+#   * a NetworkManager access point, "intercom-ap", on its own interface (ap0)
+#     beside wlan0, so the board stays on your Wi-Fi with the hotspot on. It's
+#     2.4 GHz channel 6; the radio takes turns with your Wi-Fi's channel. With the SSID and password
 #     from tools/wifi.local.env if you made one, else the public demo ones in
 #     tools/wifi.env. They must match the QR code embossed on the top panel.
 #   * wildcard DNS while the hotspot is up (every name -> the board) and the
 #     RFC 8910 captive-portal DHCP option, so phones pop the settings page open
 #   * intercom-host.service: the helper the app talks to (clock from your phone,
 #     hotspot on/off, Wi-Fi) and the port-80 redirect to the web UI on port 7000
-#   * `intercom-portal on|off|status` to switch between the hotspot and your Wi-Fi
+#   * `intercom-portal on|off|status`: the hotspot on or off
 #
-# The UNO Q has one Wi-Fi radio: on the hotspot it's off your home network.
-# Do the first start of the app (it downloads the speech and LLM models) on
-# your home Wi-Fi, then turn the hotspot on. After that it needs no internet.
+# A Wi-Fi chip that can't run a hotspot and a station together gets the old
+# behaviour: the hotspot on wlan0, which takes the board off your Wi-Fi. Then do
+# the first start of the app (it downloads the speech and LLM models) on your
+# Wi-Fi before turning the hotspot on.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +32,6 @@ RUN_UID="$(id -u "$RUN_AS")"
 CON="intercom-ap"
 AP_IP="${AP_IP:-10.42.0.1}"
 APP_PORT="${APP_PORT:-7000}"
-IFACE="${IFACE:-wlan0}"
 DNS_CONF=/etc/NetworkManager/dnsmasq-shared.d/intercom.conf
 UNIT=/etc/systemd/system/intercom-host.service
 
@@ -50,7 +52,13 @@ if [[ "$MODE" == "--hotspot-off" ]]; then
   exec /usr/local/bin/intercom-portal off
 fi
 
-if [[ "$MODE" == "--hotspot-on" && -z "${FORCE:-}" ]] && ! have_models; then
+if python3 "$HERE/wifi_iface.py" 2>/dev/null | grep -q "different channels: True"; then
+  AP_IFACE=ap0   # beside wlan0: the board stays on its Wi-Fi
+else
+  AP_IFACE=wlan0 # instead of it
+fi
+
+if [[ "$MODE" == "--hotspot-on" && "$AP_IFACE" == wlan0 && -z "${FORCE:-}" ]] && ! have_models; then
   echo "The speech model isn't downloaded yet ($APP_DIR/models has no model)."
   echo "On the hotspot the board is off your home Wi-Fi and can't fetch it. Start the"
   echo "app once on home Wi-Fi, wait until its web page says speech-to-text is ready,"
@@ -63,6 +71,7 @@ if [[ "$MODE" == "--uninstall" ]]; then
   rm -f "$UNIT" "$DNS_CONF" /usr/local/bin/intercom-portal
   rm -rf /etc/intercom
   nmcli con delete "$CON" >/dev/null 2>&1 || true
+  python3 "$HERE/wifi_iface.py" del ap0 >/dev/null 2>&1 || true
   systemctl daemon-reload
   echo "INTERCOM host setup removed."
   exit 0
@@ -78,9 +87,13 @@ SSID="${SSID:-${ENV_SSID:-INTERCOM}}"
 PASSWORD="${PASSWORD:-${ENV_PASSWORD:-}}"
 [[ ${#PASSWORD} -ge 8 ]] || { echo "PASSWORD must be at least 8 characters (set it in tools/wifi.local.env)"; exit 1; }
 
-echo "==> access point '$SSID' on $IFACE ($AP_IP), from $(basename "$ENV_FILE")"
-nmcli -t -f NAME con show | grep -qx "$CON" && nmcli con delete "$CON" >/dev/null
-nmcli con add type wifi ifname "$IFACE" con-name "$CON" autoconnect no ssid "$SSID" \
+echo "==> access point '$SSID' on $AP_IFACE ($AP_IP), from $(basename "$ENV_FILE")"
+[[ "$AP_IFACE" == ap0 ]] && echo "    beside wlan0: the board stays on your Wi-Fi with the hotspot on"
+if nmcli -t -f NAME con show | grep -qx "$CON"; then
+  python3 "$HERE/intercom_host.py" hotspot off >/dev/null 2>&1 || true
+  nmcli con delete "$CON" >/dev/null
+fi
+nmcli con add type wifi ifname "$AP_IFACE" con-name "$CON" autoconnect no ssid "$SSID" \
   802-11-wireless.mode ap 802-11-wireless.band bg 802-11-wireless.channel 6 \
   ipv4.method shared ipv4.addresses "$AP_IP/24" ipv6.method disabled \
   wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASSWORD" wifi-sec.proto rsn \
@@ -129,22 +142,10 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
-cat > /usr/local/bin/intercom-portal <<'EOF'
+cat > /usr/local/bin/intercom-portal <<EOF
 #!/usr/bin/env bash
-# intercom-portal on|off|status: the INTERCOM hotspot, or back to your saved Wi-Fi
-set -euo pipefail
-source /etc/intercom/portal.env
-case "${1:-status}" in
-  on)  nmcli con modify "$CON" connection.autoconnect yes connection.autoconnect-priority 100
-       nmcli con up "$CON"; echo "hotspot '$SSID' up: portal at http://$AP_IP/" ;;
-  off) nmcli con modify "$CON" connection.autoconnect no
-       nmcli con down "$CON" >/dev/null 2>&1 || true
-       echo "hotspot off: NetworkManager rejoins your saved Wi-Fi" ;;
-  status) state=$(nmcli -t -f GENERAL.STATE con show "$CON" 2>/dev/null | cut -d: -f2)
-       echo "hotspot: ${state:-down}   ssid: $SSID   portal: http://$AP_IP/"
-       systemctl is-active --quiet intercom-host && echo "helper: running" || echo "helper: stopped" ;;
-  *) echo "usage: intercom-portal on|off|status"; exit 1 ;;
-esac
+# intercom-portal on|off|status: the INTERCOM hotspot (the helper's own code does it)
+exec /usr/bin/python3 $HERE/intercom_host.py hotspot "\$@"
 EOF
 chmod 755 /usr/local/bin/intercom-portal
 
@@ -159,7 +160,7 @@ if [[ "$MODE" == "--hotspot-on" ]]; then
 fi
 
 if nmcli -t -f NAME con show --active | grep -qx "$CON"; then
-  STATE="ON (back to your Wi-Fi with: sudo intercom-portal off)"
+  STATE="ON (off with: sudo intercom-portal off)"
 else
   STATE="off (turn it on with: sudo intercom-portal on)"
 fi

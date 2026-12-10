@@ -370,11 +370,17 @@ async function loadWifi() {
     box.innerHTML = `<p class="help">The host helper isn't installed, so the clock is kept by the app and Wi-Fi can't be changed here. On the board, in the app folder: <code>${esc(h.install || "sudo ./host/setup.sh")}</code></p>`;
     return;
   }
-  box.innerHTML = `<p class="help">Hotspot <b>${esc(h.ssid)}</b> is <b>${esc(h.hotspot)}</b>. ${h.wifi.ssid ? `On Wi-Fi <b>${esc(h.wifi.ssid)}</b>.` : ""} ${h.online ? "Internet: yes." : "Offline."}</p>
-    <div class="row wrap"><button class="btn ghost" id="hs-on">Hotspot on</button><button class="btn ghost" id="hs-off">Hotspot off (use saved Wi-Fi)</button><button class="btn ghost" id="wifi-scan">Join a network…</button></div>
+  const both = h.concurrent;
+  box.innerHTML = `<p class="help">Hotspot <b>${esc(h.ssid)}</b> is <b>${esc(h.hotspot)}</b>${both ? " (2.4 GHz, beside the Wi-Fi)" : ""}. ${h.wifi.ssid ? `On Wi-Fi <b>${esc(h.wifi.ssid)}</b>.` : "Not on a Wi-Fi network."} ${h.online ? "Internet: yes." : "Offline."}</p>
+    ${both ? `<p class="help">The board can be on a Wi-Fi network and run its hotspot at the same time.</p>` : ""}
+    <div class="row wrap"><button class="btn ghost" id="hs-on">Hotspot on</button><button class="btn ghost" id="hs-off">${both ? "Hotspot off" : "Hotspot off (use saved Wi-Fi)"}</button><button class="btn ghost" id="wifi-scan">Join a network…</button></div>
     <div class="wifi-list" id="wifi-list"></div>`;
   $("#hs-on").onclick = () => api("POST", "/api/host", { action: "hotspot", on: true }).then(loadWifi).catch((e) => banner(e.message, true));
-  $("#hs-off").onclick = () => { if (confirm("Leave the hotspot? This page will disconnect.")) api("POST", "/api/host", { action: "hotspot", on: false }); };
+  $("#hs-off").onclick = () => {
+    const onHotspot = location.hostname === (h.portal || "").replace(/^http:\/\/|\/$/g, "");
+    if (!both || onHotspot ? confirm("Turn the hotspot off? You're on it, so this page will disconnect.") : true)
+      api("POST", "/api/host", { action: "hotspot", on: false }).then(loadWifi).catch((e) => banner(e.message, true));
+  };
   $("#wifi-scan").onclick = async () => {
     const list = $("#wifi-list");
     list.textContent = "Scanning...";

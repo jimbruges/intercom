@@ -125,9 +125,9 @@ Earlier designs (`intercom/`, `wall/`, `wall-v4` … `wall-v6`) are kept for ref
    sudo ./host/setup.sh --hotspot-on
    ```
 
-   This creates a Wi-Fi hotspot (from `tools/wifi.local.env`, or else the public demo credentials in `tools/wifi.env`). Phones that join set the board's clock and are sent straight to the settings page. It also installs a small root helper that lets the web UI set the board's clock from your phone and switch between the hotspot and home Wi-Fi. `sudo ./host/setup.sh --uninstall` removes it all.
+   This creates a Wi-Fi hotspot (from `tools/wifi.local.env`, or else the public demo credentials in `tools/wifi.env`). Phones that join set the board's clock and are sent straight to the settings page. It also installs a small root helper that lets the web UI set the board's clock from your phone, turn the hotspot on and off, and join Wi-Fi networks. `sudo ./host/setup.sh --uninstall` removes it all.
 
-   The UNO Q has one Wi-Fi radio, so with the hotspot on, the board isn't on your home Wi-Fi.
+   The hotspot and a normal Wi-Fi connection run **at the same time**, so the board keeps its internet (and the internet's time) with the hotspot on. The UNO Q's Wi-Fi chip (a WCN3990) can run an access point beside its normal connection on a second, virtual interface, `ap0`, and the helper creates it (`host/wifi_iface.py`, no extra packages). The hotspot is on 2.4 GHz channel 6; on a 5 GHz home network the one radio takes turns between the two channels. Phones on the hotspot reach the board, not the internet. `sudo intercom-portal on|off|status` controls it from a shell.
 
 ## Offline time
 

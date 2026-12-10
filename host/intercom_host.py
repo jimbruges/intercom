@@ -7,9 +7,17 @@ Runs on the board as root (installed by host/setup.sh as intercom-host.service):
       GET  /status            hotspot / Wi-Fi state, clock
       GET  /clock             {"ntp_synced": bool}: whether the internet has set the clock
       POST /time              {"epoch": s, "tz": "Europe/London"}: sets the board's clock
-      POST /hotspot           {"on": true|false}: the INTERCOM hotspot, or back to saved Wi-Fi
+      POST /hotspot           {"on": true|false}: the INTERCOM hotspot
       GET  /wifi/scan         networks in range
-      POST /wifi/connect      {"ssid":, "password":}: join a network (leaves the hotspot)
+      POST /wifi/connect      {"ssid":, "password":}: join a network
+  * the hotspot runs on its own interface, ap0, made beside wlan0 on the same
+    radio (wifi_iface.py), so the board stays on a normal network at the same
+    time: internet, NTP time, model downloads. The UNO Q's chip allows it on two
+    channels; the hotspot is on 2.4 GHz channel 6 (5 GHz wouldn't start), and the
+    radio takes turns between the two. A chip that can't do both falls back to
+    the hotspot on wlan0, which takes the board off its Wi-Fi.
+  * `python3 intercom_host.py hotspot on|off|status` does the same from a shell
+    (as root): /usr/local/bin/intercom-portal calls it.
   * the captive portal: port 80 answers every request with a small page that
     sends the phone's time to the app, then opens the web UI (port 7000). Phones
     open it on their own when they join the hotspot (Android: "Sign in to
@@ -26,11 +34,15 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import ThreadingMixIn, UnixStreamServer
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wifi_iface  # noqa: E402
 
 APP_DIR = Path(os.environ.get("INTERCOM_APP_DIR", Path(__file__).resolve().parent.parent))
 SOCK = APP_DIR / "data" / "host.sock"
@@ -56,6 +68,72 @@ def run(*args: str, timeout: float = 30) -> str:
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=True).stdout
 
 
+_ap_iface: str | None = None
+_hotspot_lock = threading.Lock()
+
+
+def ap_iface() -> str:
+    """ap0 (beside wlan0, which stays on Wi-Fi) if the chip allows both at once, else wlan0."""
+    global _ap_iface
+    if _ap_iface is None:
+        try:
+            _ap_iface = "ap0" if wifi_iface.station_and_ap(channels=2) else "wlan0"
+        except OSError:
+            _ap_iface = "wlan0"
+    return _ap_iface
+
+
+def concurrent() -> bool:
+    return ap_iface() != "wlan0"
+
+
+def hotspot_wanted() -> bool:
+    try:
+        return run("nmcli", "-g", "connection.autoconnect", "con", "show", env()["CON"], timeout=5).strip() == "yes"
+    except (subprocess.SubprocessError, OSError):
+        return False
+
+
+def hotspot_up() -> str:
+    with _hotspot_lock:
+        con, iface = env()["CON"], ap_iface()
+        if iface != "wlan0":
+            if wifi_iface.add(iface):
+                for _ in range(20):  # NetworkManager takes a moment to see it
+                    if iface in run("nmcli", "-t", "-f", "DEVICE", "dev", timeout=5).split():
+                        break
+                    time.sleep(0.5)
+            subprocess.run(["nmcli", "dev", "set", iface, "managed", "yes"], capture_output=True, timeout=10)
+        run("nmcli", "con", "modify", con, "connection.interface-name", iface,
+            "connection.autoconnect", "yes", "connection.autoconnect-priority", "100")
+        run("nmcli", "con", "up", con, "ifname", iface, timeout=60)
+        return hotspot_state()
+
+
+def hotspot_down() -> str:
+    with _hotspot_lock:
+        con, iface = env()["CON"], ap_iface()
+        subprocess.run(["nmcli", "con", "modify", con, "connection.autoconnect", "no"], capture_output=True, timeout=10)
+        subprocess.run(["nmcli", "con", "down", con], capture_output=True, timeout=30)
+        if iface != "wlan0":
+            # gone, so nothing else (a saved Wi-Fi network) can claim it while the hotspot's off
+            wifi_iface.delete(iface)
+        return hotspot_state()
+
+
+def keep_hotspot() -> None:
+    """ap0 doesn't survive a reboot, and NetworkManager can't make it: bring the hotspot
+    back whenever it's meant to be on and isn't."""
+    while True:
+        try:
+            if hotspot_wanted() and hotspot_state() != "on":
+                print(f"hotspot meant to be on: starting it on {ap_iface()}", flush=True)
+                hotspot_up()
+        except Exception as err:  # noqa: BLE001
+            print(f"hotspot didn't start: {err}", flush=True)
+        time.sleep(30)
+
+
 def hotspot_state() -> str:
     try:
         out = run("nmcli", "-t", "-f", "GENERAL.STATE", "con", "show", env()["CON"], timeout=5)
@@ -66,7 +144,7 @@ def hotspot_state() -> str:
 
 def wifi_state() -> dict:
     try:
-        out = run("nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi", timeout=10)
+        out = run("nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi", "list", "ifname", "wlan0", "--rescan", "no", timeout=10)
         for line in out.splitlines():
             parts = line.split(":")
             if parts and parts[0] == "yes":
@@ -111,9 +189,9 @@ class Api(BaseHTTPRequestHandler):
                 e = env()
                 self._reply(200, {"hotspot": hotspot_state(), "ssid": e.get("SSID"), "portal": f"http://{e.get('AP_IP')}/",
                                   "wifi": wifi_state(), "online": online(), "time": time.time(),
-                                  "ntp_synced": ntp_synced()})
+                                  "ntp_synced": ntp_synced(), "concurrent": concurrent(), "ap_iface": ap_iface()})
             elif self.path == "/wifi/scan":
-                out = run("nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "yes", timeout=40)
+                out = run("nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "ifname", "wlan0", "--rescan", "yes", timeout=40)
                 nets = {}
                 for line in out.splitlines():
                     ssid, sig, sec = (line.rsplit(":", 2) + ["", ""])[:3]
@@ -139,14 +217,7 @@ class Api(BaseHTTPRequestHandler):
                 run("date", "-u", "-s", "@%d" % int(epoch))
                 self._reply(200, {"ok": True})
             elif self.path == "/hotspot":
-                e = env()
-                if body.get("on"):
-                    run("nmcli", "con", "modify", e["CON"], "connection.autoconnect", "yes", "connection.autoconnect-priority", "100")
-                    run("nmcli", "con", "up", e["CON"], timeout=40)
-                else:
-                    run("nmcli", "con", "modify", e["CON"], "connection.autoconnect", "no")
-                    subprocess.run(["nmcli", "con", "down", e["CON"]], capture_output=True, timeout=30)
-                self._reply(200, {"hotspot": hotspot_state()})
+                self._reply(200, {"hotspot": hotspot_up() if body.get("on") else hotspot_down()})
             elif self.path == "/wifi/connect":
                 ssid = str(body.get("ssid", "")).strip()
                 if not ssid:
@@ -154,10 +225,14 @@ class Api(BaseHTTPRequestHandler):
                 args = ["nmcli", "dev", "wifi", "connect", ssid]
                 if body.get("password"):
                     args += ["password", str(body["password"])]
-                e = env()
-                subprocess.run(["nmcli", "con", "modify", e["CON"], "connection.autoconnect", "no"], capture_output=True, timeout=10)
-                # answer first: joining takes the hotspot down, and with it the phone asking
-                self._reply(200, {"ok": True, "detail": f"joining {ssid}; the hotspot goes off"})
+                args += ["ifname", "wlan0"]
+                if concurrent():
+                    self._reply(200, {"ok": True, "detail": f"joining {ssid}; the hotspot stays on"})
+                else:
+                    e = env()
+                    subprocess.run(["nmcli", "con", "modify", e["CON"], "connection.autoconnect", "no"], capture_output=True, timeout=10)
+                    # answer first: joining takes the hotspot down, and with it the phone asking
+                    self._reply(200, {"ok": True, "detail": f"joining {ssid}; the hotspot goes off"})
                 threading.Thread(target=lambda: subprocess.run(args, capture_output=True, timeout=60), daemon=True).start()
             else:
                 self._reply(404, {"detail": "not found"})
@@ -260,9 +335,27 @@ def main() -> None:
     os.chown(SOCK, RUN_AS_UID, RUN_AS_UID)
     os.chmod(SOCK, 0o660)
     threading.Thread(target=serve_redirect, daemon=True).start()
-    print(f"intercom-host: {SOCK}, portal on :80 -> :{APP_PORT}", flush=True)
+    threading.Thread(target=keep_hotspot, daemon=True).start()
+    print(f"intercom-host: {SOCK}, portal on :80 -> :{APP_PORT}, hotspot on {ap_iface()}"
+          f"{' beside wlan0' if concurrent() else ' (takes wlan0 off Wi-Fi)'}", flush=True)
     server.serve_forever()
 
 
+def cli(args: list[str]) -> None:
+    what = args[1] if len(args) > 1 else "status"
+    if what == "on":
+        print(f"hotspot {hotspot_up()} on {ap_iface()}")
+    elif what == "off":
+        print(f"hotspot {hotspot_down()}")
+    else:
+        e = env()
+        print(f"hotspot {hotspot_state()} on {ap_iface()}   ssid {e.get('SSID')}   portal http://{e.get('AP_IP')}/")
+        w = wifi_state()
+        print(f"wifi    {w['ssid'] or 'not connected'}" + ("   (stays on with the hotspot)" if concurrent() else ""))
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "hotspot":
+        cli(sys.argv[1:])
+    else:
+        main()
