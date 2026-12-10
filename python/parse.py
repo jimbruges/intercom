@@ -427,14 +427,22 @@ def _title(t: str) -> str:
 
 # --- corrections you make while talking ------------------------------------------
 
-# "Cancel that", "scratch that", "let me start again": what came before is withdrawn
-RESTART_RE = re.compile(
-    r"(?:^|(?<=[\s.!?,;]))(?:no,?\s+|sorry,?\s+|oh,?\s+)?"
-    r"(?:cancel that|scratch that|strike that|delete that|ignore (?:that|all that|what i just said)|forget (?:that|all that)|"
-    r"(?:let me |i'?ll |i'?m going to |gonna )?start (?:again|over)|let me (?:try (?:that )?again|rephrase(?: that)?|say that again)|"
-    r"wait,? (?:no|let me start again))\b[\s.!?,;]*", re.I)
+# "Cancel that", "scratch that", "let me start again": what came before is withdrawn. The
+# phrase has to stand on its own, between punctuation (as Whisper writes a pause), so
+# "remind me to cancel that subscription" and "don't forget that Tom..." are left alone.
+_THAT = r"(?:that|this|all that|all of that|that last (?:bit|part|one)|the last (?:bit|part|one)|everything|what i (?:just )?said)"
+_RESTART = (
+    r"(?:cancel|scratch|scrap|strike|delete|erase|undo|ignore|forget|disregard|bin|drop) " + _THAT
+    + r"|never ?mind(?: " + _THAT + r")?"
+    + r"|(?:i )?take (?:that|it) back"
+    + r"|(?:(?:let me|let's|i'?ll|i'?m going to|i'?m gonna|gonna|i need to|i want to) )?(?:start|begin) (?:again|over|afresh)"
+    + r"|(?:(?:let me|let's|i'?ll) )?(?:start|begin|go) (?:again )?from the (?:beginning|top|start)|from the top"
+    + r"|(?:(?:let me|let's|i'?ll) )?(?:try (?:that |this )?again|rephrase(?: that| this)?|say (?:that|it) again|redo(?: that| this)?|do (?:that|this) again)"
+)
+_LEAD = r"(?:(?:no|nope|sorry|oh|oops|ah|um+|uh+|er+|erm+|ok(?:ay)?|right|wait|hang on|hold on|actually|so)[,.]?\s+)*"
+RESTART_RE = re.compile(r"(?:^|(?<=[.!?,;:\u2026-]))\s*" + _LEAD + r"(?:" + _RESTART + r")(?: too| as well| again)?(?=\s*(?:[.!?,;:\u2026-]|$))[\s.!?,;:\u2026-]*", re.I)
 # what's left to open the corrected version: "Actually, just remind me..."
-RESTART_LEAD_RE = re.compile(r"^(?:\s*(?:actually|okay|ok|right|so|sorry|no|um+|uh+|er+|erm+)\b[\s,.]*)+", re.I)
+RESTART_LEAD_RE = re.compile(r"^(?:[\s.,;:\u2026-]*(?:actually|okay|ok|right|so|sorry|no|um+|uh+|er+|erm+)\b)*[\s.,;:\u2026-]*", re.I)
 # "on Tuesday, I mean Wednesday": the word after the correction replaces the word before it
 _SMALL = set("a an the and or but if so to of in on at by for with from is are was were be it i me my we you he she they "
              "this that yes no not do did have has can will just".split()
@@ -452,13 +460,17 @@ def apply_corrections(text: str) -> str:
     "start again"), the word you corrected ("Tuesday, I mean Wednesday") and words you
     said twice while finding the next one. The transcript itself is kept as it was."""
     t = text or ""
-    parts = RESTART_RE.split(t)
-    if len(parts) > 1:
-        after = parts[-1]
+    for _ in range(5):  # "scratch that, never mind." is two in a row: the second starts what's left
+        hits = list(RESTART_RE.finditer(t))
+        if not hits:
+            break
+        after = t[hits[-1].end():]
         if re.search(r"\w", after):
             t = RESTART_LEAD_RE.sub("", after).strip()
         else:  # "...cancel that." at the very end: keep what came before rather than lose the memo
             t = RESTART_RE.sub(" ", t).strip()
+            t = re.sub(r"[\s,;:\u2026-]+$", "", t)
+            t = t if not t or t[-1] in ".!?" else t + "."
         t = t[:1].upper() + t[1:]
 
     def swap(m: re.Match) -> str:

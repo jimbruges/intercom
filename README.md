@@ -43,7 +43,7 @@ Commands are recognised by rules, so they always work, even with the LLM switche
 | "**print two copies**" · "**don't print** this" | copies / no print |
 | "…**and read it back**" | it plays the memo straight away |
 | phone numbers, email addresses | printed with a phone icon so they stand out |
-| "…**cancel that**" · "**scratch that**" · "**let me start again**" | only what you say after it is kept |
+| "…**scratch that**" · "**cancel that**" · "**never mind**" · "**let me start again**" · "**I take that back**" · "**from the top**" (also scrap, strike, delete, ignore, forget, disregard… that) | only what you say after it is kept. It has to be said on its own, with a pause: "remind me to cancel that subscription" is left alone |
 | "on Tuesday, **I mean** Wednesday" · "apples, **no**, pears" | the corrected word only; words you say twice while thinking ("make… make") once |
 
 The web UI's **Try a phrase** box shows what the device makes of any sentence, receipt preview included.
