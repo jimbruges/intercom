@@ -359,13 +359,14 @@ def claim_early(memo_id: str, audio: np.ndarray) -> None:
 
 def finish_memo(memo: dict, reprint: bool) -> None:
     created = datetime.fromisoformat(memo["created"])
-    intent = parse.parse(memo["transcript"], created, int(settings["later_minutes"]))
+    said = parse.apply_corrections(memo["transcript"])  # without what you took back ("cancel that")
+    intent = parse.parse(said, created, int(settings["later_minutes"]))
     memo["intent"] = intent.to_dict()
     memo["reminder"] = asdict(intent.reminder) if intent.reminder else None
     memo["status"] = "tidying"
     store.save(memo)
     push_state()
-    memo["note"] = tidier.tidy(memo["transcript"], intent, settings)
+    memo["note"] = tidier.tidy(said, intent, settings)
     if intent.reminder:
         memo["alarm"] = {"state": "pending", "at": intent.reminder.at, "rings": 0}
         note_event(f"Memo #{memo['number']}: {intent.reminder.kind} set for {receipts.describe(datetime.fromisoformat(intent.reminder.at), clock.now())}", "alarm")
@@ -1372,9 +1373,10 @@ def api_preview(body: dict) -> dict:
     """Try the parser on any text: what the device would make of it."""
     text = str(body.get("text", ""))[:2000]
     now = clock.now()
-    intent = parse.parse(text, now, int(settings["later_minutes"]))
+    said = parse.apply_corrections(text)
+    intent = parse.parse(said, now, int(settings["later_minutes"]))
     use_llm = bool(body.get("llm"))
-    note = tidier.tidy(text, intent, {**settings, "llm_enabled": use_llm})
+    note = tidier.tidy(said, intent, {**settings, "llm_enabled": use_llm})
     slot = next_slot()
     memo = {"id": "preview", "number": 0, "slot": None if slot == QUEUE else slot, "created": now.isoformat(timespec="seconds"), "duration": 0,
             "transcript": text, "note": note, "intent": intent.to_dict(), "reminder": asdict(intent.reminder) if intent.reminder else None}

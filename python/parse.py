@@ -425,6 +425,63 @@ def _title(t: str) -> str:
     return ""
 
 
+# --- corrections you make while talking ------------------------------------------
+
+# "Cancel that", "scratch that", "let me start again": what came before is withdrawn
+RESTART_RE = re.compile(
+    r"(?:^|(?<=[\s.!?,;]))(?:no,?\s+|sorry,?\s+|oh,?\s+)?"
+    r"(?:cancel that|scratch that|strike that|delete that|ignore (?:that|all that|what i just said)|forget (?:that|all that)|"
+    r"(?:let me |i'?ll |i'?m going to |gonna )?start (?:again|over)|let me (?:try (?:that )?again|rephrase(?: that)?|say that again)|"
+    r"wait,? (?:no|let me start again))\b[\s.!?,;]*", re.I)
+# what's left to open the corrected version: "Actually, just remind me..."
+RESTART_LEAD_RE = re.compile(r"^(?:\s*(?:actually|okay|ok|right|so|sorry|no|um+|uh+|er+|erm+)\b[\s,.]*)+", re.I)
+# "on Tuesday, I mean Wednesday": the word after the correction replaces the word before it
+_SMALL = set("a an the and or but if so to of in on at by for with from is are was were be it i me my we you he she they "
+             "this that yes no not do did have has can will just".split()
+             # "no thanks", "no way", "no problem": a reply, not a correction
+             + "thanks thank way problem problems worries idea chance rush matter longer more need".split())
+_DET = r"(?:the|a|an|my|your|our|his|her|their|this|that)\s+"
+SWAP_RE = re.compile(r"\b(" + _DET + r")?([\w'-]+)(,?\s+(?:i mean|sorry|no|or rather|i meant|correction)[,.]?\s+)(" + _DET
+                     + r")?([\w'-]+)(?=(\s*(?:[,.!?;]|$))?)", re.I)
+# "make... make a look", "to the - to the shop": a word or a few said twice in a row
+STUTTER_RE = re.compile(r"\b((?:[\w']+\s+){0,3}[\w']+)(?:\s*(?:\.\.\.|…|-+|,))?\s+\1\b", re.I)
+
+
+def apply_corrections(text: str) -> str:
+    """What you meant, from what you said: drops whatever you withdrew ("cancel that",
+    "start again"), the word you corrected ("Tuesday, I mean Wednesday") and words you
+    said twice while finding the next one. The transcript itself is kept as it was."""
+    t = text or ""
+    parts = RESTART_RE.split(t)
+    if len(parts) > 1:
+        after = parts[-1]
+        if re.search(r"\w", after):
+            t = RESTART_LEAD_RE.sub("", after).strip()
+        else:  # "...cancel that." at the very end: keep what came before rather than lose the memo
+            t = RESTART_RE.sub(" ", t).strip()
+        t = t[:1].upper() + t[1:]
+
+    def swap(m: re.Match) -> str:
+        det1, a, marker, det2, b, ends = m.groups()
+        if a.lower() in _SMALL or b.lower() in _SMALL:
+            return m.group(0)
+        # the corrected word must end a phrase ("Tuesday, I mean Wednesday.") or the
+        # correction must sit between commas ("Sarah, sorry, Sally about")
+        if ends is None and not re.match(r"^,.*,\s+$", marker):
+            return m.group(0)
+        return (det2 or det1 or "") + b
+
+    t = SWAP_RE.sub(swap, t)
+    for _ in range(3):  # "to the... to the... to the shop"
+        t2 = STUTTER_RE.sub(r"\1", t)
+        if t2 == t:
+            break
+        t = t2
+    # Whisper sometimes repeats the last word as a sentence of its own ("blue jumper. jumper.")
+    t = re.sub(r"\b((?:[\w']+\s+){0,2}[\w']+)([.!?])\s+\1[.!?]?\s*$", r"\1\2", t, flags=re.I)
+    return re.sub(r"\s{2,}", " ", t).strip()
+
+
 def parse(text: str, now: datetime, later_minutes: int = 60) -> Intent:
     t = normalise(text or "")
     tl = t.lower()
@@ -468,7 +525,7 @@ COMMAND_PHRASES = [
     r"(?:(?<=[.!?,] )|^)(?:it'?s|this is|that'?s) (?:really |very |quite )?(?:urgent|important)[.!]?\s*$",
     r"\b(?:can you |could you |please )*(?:make|start|write|do) (?:a|me a|this a|it a|the) (?:shopping|grocery|to-?do|todo|packing|reading|wish|bucket|check) ?list(?: of| for)?[:,.]?",
     r"\b(?:this is |it'?s )?(?:a|my|the) (?:shopping|grocery|to-?do|todo|packing) list[:,.]?",
-    r"\b(?:can you |could you |please )*(?:remind me|set (?:a|an) (?:reminder|alarm|timer)|don'?t let me forget|alert me|nudge me|ping me)(?: (?:to|that|about|for))?\b",
+    r"\b(?:can you |could you |please |just )*(?:remind me|set (?:a|an) (?:reminder|alarm|timer)|don'?t let me forget|alert me|nudge me|ping me)(?: (?:to|that|about|for))?\b",
     r"\b(?:can you |could you |please )*(?:make (?:a|me a|this a|it a) list(?: of)?|put (?:this|that|these|it) (?:in|into) (?:a )?list|as a list|in bullet ?points?|bullet ?points?)[:,.]?",
     r"\b(?:can you |could you |please )*(?:summari[sz]e (?:this|that|it)?|sum (?:it|this|that) up|give me the gist|tl;? ?dr)[:,.]?",
     r"\b(?:please )?(?:don'?t print(?: (?:this|it))?|do not print(?: (?:this|it))?|no need to print(?: (?:this|it))?)[:,.]?",

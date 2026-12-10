@@ -72,19 +72,26 @@ _ap_iface: str | None = None
 _hotspot_lock = threading.Lock()
 
 
-def ap_iface() -> str:
-    """ap0 (beside wlan0, which stays on Wi-Fi) if the chip allows both at once, else wlan0."""
+def ap_iface() -> str | None:
+    """ap0 (beside wlan0, which stays on Wi-Fi) if the chip allows both at once, else wlan0.
+    None while the Wi-Fi driver isn't up yet (early in a boot): asked again next time, as
+    guessing wlan0 then would put the hotspot on wlan0 and take the board off its network."""
     global _ap_iface
     if _ap_iface is None:
         try:
+            if not wifi_iface.exists("wlan0"):
+                return None
+            combos = wifi_iface.combinations()
+            if not combos:
+                return None
             _ap_iface = "ap0" if wifi_iface.station_and_ap(channels=2) else "wlan0"
         except OSError:
-            _ap_iface = "wlan0"
+            return None
     return _ap_iface
 
 
 def concurrent() -> bool:
-    return ap_iface() != "wlan0"
+    return ap_iface() == "ap0"
 
 
 def hotspot_wanted() -> bool:
@@ -97,6 +104,8 @@ def hotspot_wanted() -> bool:
 def hotspot_up() -> str:
     with _hotspot_lock:
         con, iface = env()["CON"], ap_iface()
+        if iface is None:
+            raise RuntimeError("the Wi-Fi isn't ready yet")
         if iface != "wlan0":
             if wifi_iface.add(iface):
                 for _ in range(20):  # NetworkManager takes a moment to see it
@@ -115,10 +124,23 @@ def hotspot_down() -> str:
         con, iface = env()["CON"], ap_iface()
         subprocess.run(["nmcli", "con", "modify", con, "connection.autoconnect", "no"], capture_output=True, timeout=10)
         subprocess.run(["nmcli", "con", "down", con], capture_output=True, timeout=30)
-        if iface != "wlan0":
+        if iface != "wlan0" and wifi_iface.exists("ap0"):
             # gone, so nothing else (a saved Wi-Fi network) can claim it while the hotspot's off
             wifi_iface.delete(iface)
         return hotspot_state()
+
+
+def pin_hotspot() -> None:
+    """With ap0, the hotspot's saved profile must name ap0: a profile left naming wlan0 (from
+    an older version, or a boot that came up before the Wi-Fi driver) is one NetworkManager
+    starts on wlan0 by itself at the next boot, taking the board off its network."""
+    con = env()["CON"]
+    try:
+        if run("nmcli", "-g", "connection.interface-name", "con", "show", con, timeout=5).strip() != "ap0":
+            run("nmcli", "con", "modify", con, "connection.interface-name", "ap0", timeout=10)
+            print("hotspot profile pinned to ap0", flush=True)
+    except (subprocess.SubprocessError, OSError) as err:
+        print(f"couldn't pin the hotspot to ap0: {err}", flush=True)
 
 
 def keep_hotspot() -> None:
@@ -126,7 +148,9 @@ def keep_hotspot() -> None:
     back whenever it's meant to be on and isn't."""
     while True:
         try:
-            if hotspot_wanted() and hotspot_state() != "on":
+            if concurrent():
+                pin_hotspot()
+            if hotspot_wanted() and hotspot_state() != "on" and ap_iface():
                 print(f"hotspot meant to be on: starting it on {ap_iface()}", flush=True)
                 hotspot_up()
         except Exception as err:  # noqa: BLE001
@@ -222,10 +246,16 @@ class Api(BaseHTTPRequestHandler):
                 ssid = str(body.get("ssid", "")).strip()
                 if not ssid:
                     raise ValueError("no network chosen")
-                args = ["nmcli", "dev", "wifi", "connect", ssid]
-                if body.get("password"):
-                    args += ["password", str(body["password"])]
-                args += ["ifname", "wlan0"]
+                saved = saved_wifi(ssid)
+                if saved and not body.get("password"):
+                    # `dev wifi connect` without a password fails on a saved network
+                    # ("key-mgmt: property is missing"): bring the saved profile up instead
+                    args = ["nmcli", "con", "up", "uuid", saved, "ifname", "wlan0"]
+                else:
+                    args = ["nmcli", "dev", "wifi", "connect", ssid]
+                    if body.get("password"):
+                        args += ["password", str(body["password"])]
+                    args += ["ifname", "wlan0"]
                 if concurrent():
                     self._reply(200, {"ok": True, "detail": f"joining {ssid}; the hotspot stays on"})
                 else:
@@ -238,6 +268,20 @@ class Api(BaseHTTPRequestHandler):
                 self._reply(404, {"detail": "not found"})
         except Exception as err:  # noqa: BLE001
             self._reply(400, {"detail": str(err)})
+
+
+def saved_wifi(ssid: str) -> str | None:
+    """The uuid of a saved Wi-Fi profile for this network (not the hotspot's), if any."""
+    try:
+        for line in run("nmcli", "-t", "-f", "UUID,TYPE,NAME", "con", "show", timeout=10).splitlines():
+            uuid, typ, name = (line.split(":", 2) + ["", ""])[:3]
+            if typ != "802-11-wireless" or name == env().get("CON"):
+                continue
+            if run("nmcli", "-g", "802-11-wireless.ssid", "con", "show", "uuid", uuid, timeout=5).strip() == ssid:
+                return uuid
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return None
 
 
 class UnixHTTPServer(ThreadingMixIn, UnixStreamServer):
@@ -350,8 +394,10 @@ def main() -> None:
     os.chmod(SOCK, 0o660)
     threading.Thread(target=serve_redirect, daemon=True).start()
     threading.Thread(target=keep_hotspot, daemon=True).start()
-    print(f"intercom-host: {SOCK}, portal on :80 -> :{APP_PORT}, hotspot on {ap_iface()}"
-          f"{' beside wlan0' if concurrent() else ' (takes wlan0 off Wi-Fi)'}", flush=True)
+    iface = ap_iface()
+    print(f"intercom-host: {SOCK}, portal on :80 -> :{APP_PORT}, hotspot on "
+          + (f"{iface}{' beside wlan0' if iface == 'ap0' else ' (takes wlan0 off Wi-Fi)'}" if iface else
+             "ap0 or wlan0 once the Wi-Fi driver is up"), flush=True)
     server.serve_forever()
 
 

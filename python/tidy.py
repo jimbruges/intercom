@@ -22,14 +22,15 @@ import parse
 
 log = logging.getLogger("intercom.tidy")
 
-FILLERS = r"\b(?:um+|uh+|erm+|er|ah+|hmm+|you know|i mean|sort of|kind of|like,|basically|actually|literally)\b[,]?\s*"
+FILLERS = r"\b(?:um+|uh+|erm+|er|ah+|hmm+|you know|i mean(?! it\b)|sort of|kind of|like,|basically|actually|literally)\b[,]?\s*"
 STOP = set("""a an the and or but if then so to of in on at by for with from up down out over under is are was were be
 been being am do does did have has had i me my we our you your he she it they them this that these those there here
 what which who whom when where why how not no yes can could will would should shall may might must just also very
 really too as into about than its it's i'm i'll don't let get got make made okay ok please thanks thank one""".split())
 
 TIDY_PROMPT = """Rewrite this voice memo as a clean written note.
-Rules: fix grammar and punctuation, remove filler words and false starts, keep every fact, name, time and number,
+Rules: fix grammar and punctuation, remove filler words and false starts, where the speaker corrects themselves
+keep only the corrected version, keep every fact, name, time and number,
 add nothing new, keep it about the same length, write in the first person like the speaker. Reply with the note only.
 
 Voice memo: {text}"""
@@ -74,8 +75,14 @@ def grounding(reply: str, source: str) -> tuple[float, float, list[str]]:
     return 1 - len(missing) / len(rep), (len(kept) / len(src)) if src else 1.0, missing
 
 
+# "the, uh, LED": after a word that can't end a phrase, the commas round a filler go too
+_FILLER_WORDS = r"(?:um+|uh+|erm+|er|ah+|hmm+)"
+_OPEN_WORDS = r"(?:the|a|an|to|of|at|for|with|and|or|my|your|our|in|on|from|about|into|by|some|this|that)"
+
+
 def clean_fillers(text: str) -> str:
-    t = re.sub(FILLERS, "", text, flags=re.I)
+    t = re.sub(r"\b(" + _OPEN_WORDS + r"),\s*" + _FILLER_WORDS + r"\b,?\s*", r"\1 ", text, flags=re.I)
+    t = re.sub(FILLERS, "", t, flags=re.I)
     t = re.sub(r"\b(\w+)( \1\b)+", r"\1", t, flags=re.I)  # "the the"
     t = re.sub(r"\s+([,.;:!?])", r"\1", t)
     t = re.sub(r"\s{2,}", " ", t).strip()
