@@ -196,6 +196,8 @@ class Tidier:
         out = {"body": base, "items": [], "summary": "", "title": intent.title, "source": "rules", "checks": {}}
 
         if intent.list_style:
+            # without the clause that announces the list ("This is my Christmas list from the sale.")
+            core = parse.strip_commands(parse.drop_list_intro(clean_fillers(transcript)), spans) or core
             items = parse.split_items(core)
             if use_llm:
                 reply = self.ask(LIST_PROMPT.format(text=core), timeout)
@@ -215,7 +217,9 @@ class Tidier:
             if reply:
                 g, kept, new = grounding(reply, core)
                 out["checks"]["tidy"] = {"grounded": round(g, 2), "kept": round(kept, 2), "new": new[:6]}
-                if g >= 0.8 and kept >= 0.7 and len(reply) < 2.0 * len(core) + 40:
+                # at most a couple of words that weren't said: an LLM that adds an opening
+                # ("I am writing this note to remind you of...") scores well on the ratio alone
+                if g >= 0.9 and len(new) <= 2 and kept >= 0.7 and len(reply) < 2.0 * len(core) + 40:
                     out["body"], out["source"] = reply, "llm"
 
         if intent.summarise and (out["body"] or out["items"]):
@@ -231,7 +235,9 @@ class Tidier:
                         summary = reply
             out["summary"] = summary
 
-        if not out["title"] and settings.get("auto_title", True) and use_llm and len(content_words(base)) >= 12:
+        # a list you named ("my Christmas list") is titled by its kind, not by the LLM's guess
+        if not out["title"] and not intent.list_kind and settings.get("auto_title", True) and use_llm \
+                and len(content_words(base)) >= 12:
             reply = self.ask(TITLE_PROMPT.format(text=out["body"] or ", ".join(out["items"])), min(timeout, 45))
             if reply:
                 title = reply.splitlines()[0].strip(" .\"'")
@@ -240,6 +246,8 @@ class Tidier:
                     out["title"] = title
         if not out["title"] and intent.list_kind:
             out["title"] = {"shopping": "Shopping list", "todo": "To do", "packing": "Packing list",
+                            "christmas": "Christmas list", "gift": "Gift list", "birthday": "Birthday list",
+                            "party": "Party list", "guest": "Guest list",
                             "reading": "Reading list", "wish": "Wish list", "bucket": "Bucket list"}.get(intent.list_kind, "List")
         if not (out["body"] or out["items"] or out["title"]):
             # "set a timer for five minutes": nothing left once the command is gone

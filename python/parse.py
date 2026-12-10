@@ -366,9 +366,21 @@ def next_repeat(at: datetime, repeat: str) -> datetime | None:
 # the other commands
 # ---------------------------------------------------------------------------
 
-LIST_RE = re.compile(r"\b(make (?:a|me a|this a|it a) list|(?:shopping|grocery|to-?do|todo|packing|reading|"
-                     r"wish|bucket|check) ?list|bullet ?points?|as a list|list (?:of|these|the following)|"
-                     r"put (?:this|that|these|it) (?:in|into) (?:a )?list)\b", re.I)
+LIST_KINDS = (r"shopping|grocery|to-?do|todo|packing|reading|wish|bucket|check|christmas|xmas|gift|present|"
+              r"birthday|film|movie|book|music|song")
+LIST_RE = re.compile(r"\b(make (?:a|me a|this a|it a) list|(?:" + LIST_KINDS + r") ?list|bullet ?points?|as a list|"
+                     r"list (?:of|these|the following)|put (?:this|that|these|it) (?:in|into) (?:a )?list|"
+                     # "this is my Christmas list", "here's the list for the trip"
+                     r"(?:this is|here'?s|here is|heres) (?:my|a|the|our) (?:[a-z'-]+ ){0,2}list)\b", re.I)
+# the opening clause that announces the list ("This is my Christmas list from the sale.",
+# "Shopping list,"), not one of its items
+LIST_INTRO_RE = re.compile(r"^[^.!?:,]*\blist\b[^.!?:,]*(?:[.!?:,]\s*|$)", re.I)
+
+
+def drop_list_intro(text: str) -> str:
+    """The items without the clause that announces them (unless that's all there is)."""
+    rest = LIST_INTRO_RE.sub("", text.strip(), count=1).strip()
+    return rest if rest else text
 CHECK_RE = re.compile(r"\b(to-?do|todo|check ?list|tick ?box(?:es)?|check ?box(?:es)?|things to do)\b", re.I)
 NUMBERED_RE = re.compile(r"\b(numbered list|number (?:them|these|it)|steps?)\b", re.I)
 SUMMARY_RE = re.compile(r"\b(summari[sz]e|summary|sum (?:it|this|that) up|sum up|tl;? ?dr|too long didn'?t read|"
@@ -420,8 +432,10 @@ def parse(text: str, now: datetime, later_minutes: int = 60) -> Intent:
     it.reminder = find_reminder(t, now, later_minutes)
     if LIST_RE.search(tl):
         it.list_style = "checklist" if CHECK_RE.search(tl) else ("numbered" if NUMBERED_RE.search(tl) else "bullets")
-        m = re.search(r"\b(shopping|grocery|to-?do|todo|packing|reading|wish|bucket)\b", tl)
-        it.list_kind = (m.group(1).replace("-", "").replace("grocery", "shopping") if m else "")
+        m = re.search(r"\b(shopping|grocery|to-?do|todo|packing|reading|wish|bucket|christmas|xmas|gift|birthday|"
+                      r"party|guest)\b(?= ?list)|\b(shopping|grocery|to-?do|todo|packing|reading)\b", tl)
+        kind = (m.group(1) or m.group(2)) if m else ""
+        it.list_kind = kind.replace("-", "").replace("grocery", "shopping").replace("xmas", "christmas")
     it.title = _title(t)
     it.summarise = bool(SUMMARY_RE.search(tl))
     it.urgent = bool(URGENT_RE.search(tl)) and not re.search(r"\bnot (urgent|important)\b", tl)
@@ -482,13 +496,15 @@ def strip_commands(text: str, spans: list[str] | None = None) -> str:
 
 def split_items(text: str) -> list[str]:
     """List items from speech: commas, "and", "then", "also", "next", numbered words."""
-    t = re.sub(r"\b(?:first(?:ly)?|second(?:ly)?|third(?:ly)?|next|then|also|finally|and then|"
-               r"number (?:one|two|three|four|five|six|seven|eight|nine|ten))\b[,:]?", ",", text, flags=re.I)
-    t = re.sub(r"^\s*(?:i need|we need|get|buy|pick up)\s+", "", t, flags=re.I)
-    parts = re.split(r"[,;\n]|\.\s|\band\b", t)
+    t = re.sub(r"\b(?:first(?:ly)?|second(?:ly)?|third(?:ly)?|next|then|also|finally|and then|as well as|"
+               r"plus|number (?:one|two|three|four|five|six|seven|eight|nine|ten))\b[,:]?", ",", text, flags=re.I)
+    parts = re.split(r"[,;\n]|\.\s|(?<![\w-])and(?![\w-])", t)  # not the "and" in "plug-and-make"
     items = []
     for p in parts:
         p = p.strip(" .-:")
+        # "I want the ...", "we need ...", "get ...": the item is what follows
+        p = re.sub(r"^(?:i|we) (?:want|need|would like|'d like|d like)\s+|^(?:get|buy|pick up)\s+", "", p, flags=re.I)
+        p = re.sub(r"^(?:the|a|an|some)\s+", "", p, flags=re.I).strip(" .-:")
         if p and not re.fullmatch(r"(?:um+|uh+|er+|so|okay|ok|right)", p, flags=re.I):
             items.append(p[:1].upper() + p[1:])
     return items[:30]
