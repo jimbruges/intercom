@@ -261,14 +261,8 @@ def memo_receipt(memo: dict, now: datetime | None = None, settings: dict | None 
     c.space(8)
 
     if queue:
-        ahead = queue["position"] - 1
-        line = "next in line" if not ahead else f"{ordinal(queue['position'])} in line"
-        c.box(f"ALL {queue['slots']} SLOTS FULL", [
-            (f"Queued: {line}.", font("bold", 18)),
-            ("To make room, tap a slot to hear it, then press it three times to delete it. "
-             + ("This memo moves into the freed slot." if not ahead else
-                f"The queue moves up one; this memo gets a slot once {ahead + 1} are freed."), font("sans", 16)),
-        ], font("cond", 16))
+        line = "NEXT IN LINE" if queue["position"] == 1 else f"{ordinal(queue['position']).upper()} IN LINE"
+        c.box(f"{queue['slots']} SLOTS FULL · {line}", [("Triple-press a slot to free it.", font("sans", 16))], font("cond", 16))
         c.space(6)
 
     if intent.get("urgent"):
@@ -328,7 +322,7 @@ def memo_receipt(memo: dict, now: datetime | None = None, settings: dict | None 
         if memo.get("slot") is not None:
             c.text(f"Slot {memo['slot'] + 1} will flash. Tap to hear it, hold to print it.", font("sans", 14), x=MARGIN + 42)
         elif queue:
-            c.text("The bell will ring. This memo is waiting for a slot.", font("sans", 14), x=MARGIN + 42)
+            c.text("The bell will ring. Waiting for a slot.", font("sans", 14), x=MARGIN + 42)
         else:
             c.text("The bell will ring. This memo is in the archive.", font("sans", 14), x=MARGIN + 42)
         c.y = max(c.y, top + 40)
