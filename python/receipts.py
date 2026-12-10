@@ -22,6 +22,7 @@ exactly what prints. The look is a school office slip:
 from __future__ import annotations
 
 import io
+import re
 import textwrap
 from datetime import datetime
 from pathlib import Path
@@ -349,6 +350,125 @@ def text_receipt(title: str, lines: list[str], settings: dict | None = None) -> 
             c.space(6)
         else:
             c.text(line, font("sans", 18), gap=4)
+    c.space(8)
+    return c.crop()
+
+
+GIST_MIN_CHARS = 120  # on the summary slip, notes longer than this (about two lines) print their one-line summary
+
+
+def _first_sentences(text: str, limit: int = GIST_MIN_CHARS) -> str:
+    """Whole sentences up to about `limit` characters (at least one)."""
+    parts = re.split(r"(?<=[.!?])\s+", text.strip())
+    out = parts[0]
+    for p in parts[1:]:
+        if len(out) + 1 + len(p) > limit:
+            break
+        out += " " + p
+    return out if len(out) <= 2 * limit else clip_text(out, 2 * limit).replace(" (cut short: the full note is in the web UI)", "")
+
+
+def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued: list[dict],
+                    pending: list[dict], settings: dict | None = None) -> Image.Image:
+    """The summary (Knob hold, or hold an empty slot): what's coming up, then every
+    slot with its whole note, then the queue. Nothing is cut mid-sentence: long notes
+    show the one-sentence summary the LLM wrote in the background after they printed
+    (or, before that's done, their first sentences), never a cut-off line."""
+    settings = settings or {}
+    limit = int(settings.get("receipt_max_chars", 700))
+    c = Canvas(height=16000)
+    c.bar(f"{settings.get('device_name', 'INTERCOM').upper()}", "SUMMARY", font("cond", 20))
+    c.space(4)
+    c.text(now.strftime("%a %-d %b %Y").upper(), font("monob", 18), gap=0)
+    c.y -= font("monob", 18).getmetrics()[0] + font("monob", 18).getmetrics()[1]
+    c.text(fmt_clock(now), font("monob", 18), align="right", gap=2)
+    c.rule(2)
+    c.space(6)
+    indent = MARGIN + 34
+    body_f, small_f = font("sans", 18), font("sans", 15)
+    summarised: list[dict] = []
+
+    def heading(text: str) -> None:
+        c.text(text.upper(), font("cond", 22), gap=4)
+
+    def memo_block(label: str, m: dict) -> None:
+        note = m.get("note") or {}
+        top = c.y
+        c.d.rounded_rectangle((MARGIN, top + 1, MARGIN + 26, top + 23), radius=5, fill=0)
+        lf = font("bold", 16 if len(label) < 2 else 12)
+        c.d.text((MARGIN + 13 - c.width(label, lf) // 2, top + (3 if len(label) < 2 else 5)), label, font=lf, fill=1)
+        if note.get("title"):
+            c.text(note["title"], font("bold", 19), x=indent, gap=3)
+        items = note.get("items") or []
+        body = note.get("body") or ("" if items else m.get("transcript", ""))
+        if items:
+            for it in items:
+                y0 = c.y
+                c.d.ellipse((indent + 2, y0 + 8, indent + 8, y0 + 14), fill=0)
+                c.text(it, body_f, x=indent + 14, gap=2)
+        elif len(body) > GIST_MIN_CHARS:
+            gist = m.get("gist") or {}
+            short = gist.get("text") if gist.get("from") == body.strip() else ""
+            short = short or note.get("summary") or _first_sentences(body)
+            c.text(f"{short} *", body_f, x=indent, gap=3)
+            summarised.append(m)
+        elif body:
+            c.text(clip_text(body, limit), body_f, x=indent, gap=3)
+        al = m.get("alarm") or {}
+        if al.get("state") in ("pending", "ringing") and al.get("at"):
+            when = "NOW" if al["state"] == "ringing" else describe(datetime.fromisoformat(al["at"]), now)
+            c.text(f"ALARM {when}".upper(), font("cond", 17), x=indent, gap=2)
+        c.y = max(c.y, top + 26)
+        c.space(8)
+
+    if pending:
+        heading("Coming up")
+        for m in pending:
+            note = m.get("note") or {}
+            when = "NOW" if m["alarm"].get("state") == "ringing" else describe(datetime.fromisoformat(m["alarm"]["at"]), now)
+            if m.get("slot") is not None or m.get("queued"):  # its whole note is further down: just say where
+                where = f"slot {m['slot'] + 1}" if m.get("slot") is not None else "queued"
+                c.text(f"{when} · {where}", font("bold", 18), gap=1)
+                if note.get("title"):
+                    c.text(note["title"], body_f, x=MARGIN + 12, gap=1)
+                c.space(5)
+            else:  # archived, so this is the only place it's printed
+                what = note.get("body") or ", ".join(note.get("items") or []) or m.get("transcript", "")
+                c.text(f"{when} · archive", font("bold", 18), gap=1)
+                if note.get("title"):
+                    c.text(note["title"], font("bold", 17), x=MARGIN + 12, gap=1)
+                c.text(clip_text(what, limit), body_f, x=MARGIN + 12, gap=6)
+        c.rule(2, dashed=True)
+        c.space(6)
+
+    heading("Slots")
+    for slot, m in slots:
+        if m:
+            memo_block(str(slot + 1), m)
+        else:
+            top = c.y
+            c.d.rounded_rectangle((MARGIN, top + 1, MARGIN + 26, top + 23), radius=5, outline=0, width=2)
+            lf = font("bold", 16)
+            c.d.text((MARGIN + 13 - c.width(str(slot + 1), lf) // 2, top + 3), str(slot + 1), font=lf, fill=0)
+            c.text("empty", small_f, x=indent, gap=2)
+            c.y = max(c.y, top + 26)
+            c.space(6)
+
+    if queued:
+        c.rule(2, dashed=True)
+        c.space(6)
+        heading(f"Queued ({len(queued)})")
+        for i, m in enumerate(queued, 1):
+            memo_block(f"Q{i}" if i < 10 else str(i), m)
+        c.text("Listen to a slot and press it three times to delete it: the first in the queue moves in.",
+               small_f, gap=2)
+    if summarised:
+        c.space(4)
+        c.rule(1, dashed=True)
+        c.space(4)
+        queued_too = any(m.get("slot") is None for m in summarised)
+        c.text("* A summary. Hold the slot's button to print the whole note"
+               + (" (queued ones are in full in the web UI)." if queued_too else "."), small_f, gap=2)
     c.space(8)
     return c.crop()
 

@@ -478,33 +478,59 @@ def ack_alarm(memo: dict) -> None:
     store.save(memo)
 
 
+# ---------------------------------------------------------------------------
+# summaries for the summary slip, made in the background while nothing else runs
+# ---------------------------------------------------------------------------
+
+GIST_IDLE_S = 20  # quiet this long (no recording, transcribing, printing) before the LLM summarises
+
+_last_busy = time.monotonic()
+
+
+def gist_source(m: dict) -> str:
+    """The text the slip would otherwise print in full (lists print whole, so no gist)."""
+    note = m.get("note") or {}
+    return "" if note.get("items") else (note.get("body") or m.get("transcript", "")).strip()
+
+
+def needs_gist(m: dict) -> bool:
+    text = gist_source(m)
+    return len(text) > receipts.GIST_MIN_CHARS and (m.get("gist") or {}).get("from") != text
+
+
+def gist_worker() -> None:
+    global _last_busy
+    while True:
+        time.sleep(2)
+        try:
+            if recording_slot is not None or processing or jobs.qsize() or printer.busy or player.busy:
+                _last_busy = time.monotonic()
+                continue
+            if time.monotonic() - _last_busy < GIST_IDLE_S:
+                continue
+            todo = [m for m in [store.in_slot(s) for s in range(slot_count())] + store.queued() if m and needs_gist(m)]
+            if not todo:
+                continue
+            m = todo[0]
+            text = gist_source(m)
+            t0 = time.monotonic()
+            gist, source = tidier.gist(text, settings)
+            if store.get(m["id"]) is m and gist_source(m) == text:  # not edited or deleted meanwhile
+                m["gist"] = {"text": gist, "source": source, "from": text}
+                store.save(m)
+                log.info("memo #%s: summary for the slip ready (%s, %.1f s)", m["number"], source, time.monotonic() - t0)
+        except Exception:  # noqa: BLE001
+            log.exception("background summary")
+            time.sleep(30)
+
+
 def print_agenda() -> None:
+    """The summary: reminders coming up, every slot with its whole note, the queue."""
     now = clock.now()
-    lines = [f"# {now.strftime('%A %-d %B')}", f"{receipts.fmt_clock(now)}", "---"]
-    pending = sorted((m for m in store.all() if (m.get("alarm") or {}).get("state") == "pending"), key=lambda m: m["alarm"]["at"])
-    if pending:
-        lines.append("# Coming up")
-        for m in pending[:12]:
-            at = datetime.fromisoformat(m["alarm"]["at"])
-            body = (m.get("note") or {}).get("title") or (m.get("note") or {}).get("body") or m.get("transcript", "")
-            lines.append(f"{receipts.describe(at, now)}: {body[:70]}")
-        lines.append("---")
-    lines.append("# Slots")
-    for s in range(slot_count()):
-        m = store.in_slot(s)
-        if m:
-            body = (m.get("note") or {}).get("title") or (m.get("note") or {}).get("body") or ", ".join((m.get("note") or {}).get("items", [])) or m.get("transcript", "")
-            lines.append(f"{s + 1}. {body[:60]}")
-        else:
-            lines.append(f"{s + 1}. (empty)")
-    if store.queue:
-        lines.append("---")
-        lines.append(f"# Queued ({len(store.queue)})")
-        for i, m in enumerate(store.queued(), 1):
-            body = (m.get("note") or {}).get("title") or (m.get("note") or {}).get("body") or ", ".join((m.get("note") or {}).get("items", [])) or m.get("transcript", "")
-            lines.append(f"{i}. {body[:60]}")
-        lines.append("Triple-press a slot to delete it and make room.")
-    printer.submit(receipts.text_receipt("Agenda", lines, settings), "agenda")
+    pending = sorted((m for m in store.all() if (m.get("alarm") or {}).get("state") in ("pending", "ringing")),
+                     key=lambda m: m["alarm"]["at"])
+    slots = [(s, store.in_slot(s)) for s in range(slot_count())]
+    printer.submit(receipts.summary_receipt(now, slots, store.queued(), pending[:12], settings), "summary")
 
 
 # ---------------------------------------------------------------------------
@@ -665,6 +691,11 @@ def ring(memo: dict) -> None:
     al = memo["alarm"]
     now = time.time()
     every = int(settings["alarm_repeat_min"]) * 60
+    if al.get("rings", 0) >= int(settings["alarm_rings"]) and memo.get("slot") is None:
+        # done ringing, and no slot button can stop it (its slot was cleared or recorded over)
+        memo["alarm"] = {**al, "state": "missed"}
+        store.save(memo)
+        return
     if al.get("rings", 0) >= int(settings["alarm_rings"]) or (al.get("rings", 0) and (every == 0 or now - al.get("last_ring", 0) < every)):
         return
     al["rings"] = al.get("rings", 0) + 1
@@ -735,28 +766,17 @@ _last_summary = 0.0
 
 
 def on_knob_click(knob: int) -> None:
-    """Press: print the summary (reminders coming up, every slot, the queue)."""
+    """Press: nothing (turn for volume, hold for the summary)."""
+
+
+def on_knob_long(knob: int) -> None:
+    """Hold: print the summary (reminders coming up, every slot, the queue)."""
     global _last_summary
-    if time.monotonic() - _last_summary < 4:  # a double press doesn't print it twice
+    if time.monotonic() - _last_summary < 4:  # holding twice in a row doesn't print it twice
         return
     _last_summary = time.monotonic()
     note_event("Knob: printing the summary")
     print_agenda()
-
-
-def on_knob_long(knob: int) -> None:
-    """Hold: pause listening, or start again. A red / green sweep, a falling / rising
-    blip, and while paused the first Pixel stays dim red."""
-    settings.update_from({"auto_listen": not settings["auto_listen"]})
-    moments["listen"] = time.monotonic()
-    on = bool(settings["auto_listen"])
-    t = np.arange(int(0.09 * fx.SR)) / fx.SR
-    env = np.sin(np.pi * t / t[-1]) * 0.35
-    notes = (660, 990) if on else (990, 660)
-    blip = np.concatenate([np.sin(2 * np.pi * f * t) * env for f in notes]).astype(np.float32)
-    player.stop()
-    player.play(blip, "listening on blip" if on else "listening off blip", kind="raw")
-    note_event("Listening " + ("on" if settings["auto_listen"] else "off (press an empty slot to record)"))
 
 
 def logged(fn):
@@ -817,7 +837,7 @@ _eq_mic = leds.Smoother()
 _eq_mic_scale = leds.AutoEq()
 _eq_mic_heights = np.zeros(leds.N)  # updated on every mic block, so its noise floor keeps up
 _eq_out = leds.Smoother()
-moments = {"volume": 0.0, "listen": 0.0}  # when the Knob last changed these (monotonic)
+moments = {"volume": 0.0}  # when the Knob last changed the volume (monotonic)
 VOLUME_SHOW_S = 1.5
 
 
@@ -827,8 +847,6 @@ def pixels_frame(t: float) -> list[tuple[int, int, int]]:
     now = time.monotonic()
     if now - moments["volume"] < VOLUME_SHOW_S:
         return leds.volume(settings["volume"])
-    if now - moments["listen"] < 1.2:
-        return leds.sweep(now - moments["listen"], bool(settings["auto_listen"]))
     if any((m.get("alarm") or {}).get("state") == "ringing" for m in (store.in_slot(s) for s in range(slot_count())) if m):
         return leds.alarm(t)
     lv = listener.levels
@@ -1355,6 +1373,7 @@ threading.Thread(target=worker, name="memos", daemon=True).start()
 threading.Thread(target=gesture_worker, name="gestures", daemon=True).start()
 threading.Thread(target=volume_ticker, name="volume-blip", daemon=True).start()
 threading.Thread(target=early_worker, name="early-stt", daemon=True).start()
+threading.Thread(target=gist_worker, name="gists", daemon=True).start()
 if settings["llm_enabled"]:
     threading.Thread(target=tidier.warm_up, name="llm-warmup", daemon=True).start()
 apply_printer_settings()

@@ -44,6 +44,11 @@ Keep every item mentioned, short (a few words each), in the order given. Add not
 
 Voice memo: {text}"""
 
+GIST_PROMPT = """Sum up this note in one short sentence of at most 20 words, for a to-do list.
+Keep names, times and numbers. Add nothing that isn't in the note. Reply with the sentence only.
+
+Note: {text}"""
+
 TITLE_PROMPT = """Give this note a short title of 2 to 5 words. Reply with the title only, no quotes.
 
 Note: {text}"""
@@ -168,6 +173,18 @@ class Tidier:
                 log.info("LLM warmed up")
                 return
             _time.sleep(30)
+
+    def gist(self, text: str, settings: dict) -> tuple[str, str]:
+        """One sentence for the summary slip: (text, "llm" | "rules"). Made in the
+        background after a memo is printed, so the slip never waits for the LLM."""
+        if bool(settings.get("llm_enabled", True)):
+            reply = self.ask(GIST_PROMPT.format(text=text), float(settings.get("llm_timeout_s", 90)))
+            if reply:
+                reply = " ".join(reply.split())
+                g, _, _ = grounding(reply, text)
+                if g >= 0.7 and len(reply) < min(len(text), 200):
+                    return reply, "llm"
+        return extractive_summary(text, 1), "rules"
 
     def tidy(self, transcript: str, intent: parse.Intent, settings: dict) -> dict:
         """The printed note. Every field has a rule-based fallback."""

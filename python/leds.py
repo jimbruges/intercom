@@ -8,10 +8,9 @@
     tidying (the LLM)         a red-orange pulse
     printing                  a gold pulse
     playing                   EQ of what's playing, warm white (unless a memo is on its way)
-    listening paused          the first LED dim red
+    listening paused          the first LED dim red (switched off in the web UI)
     reminder ringing          orange flash
     knob turned               white bar: the volume, for a moment
-    listening on / off        a green / red sweep, for a moment
 """
 
 from __future__ import annotations
@@ -156,14 +155,6 @@ def volume(percent: float) -> Frame:
         lit = min(1.0, max(0.0, n - k))
         out.append(_scale((255, 255, 255), lit) if lit > 0 else (6, 6, 6))  # dim ticks show the scale
     return out
-
-
-def sweep(t: float, on: bool) -> Frame:
-    """t: seconds since the change. A sweep up (on, green) or down (off, red) over 0.6 s."""
-    p = min(1.0, t / 0.6) * N
-    colour = (0, 200, 40) if on else (220, 0, 0)
-    fade = 1.0 if t < 0.8 else max(0.0, 1 - (t - 0.8) / 0.4)
-    return [_scale(colour, fade) if (k < p if on else k >= N - p) else OFF for k in range(N)]
 
 
 def alarm(t: float) -> Frame:
