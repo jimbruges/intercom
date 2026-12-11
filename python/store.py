@@ -239,6 +239,35 @@ class Store:
                 self._save_index()
         return moved
 
+    def compact(self, slot_count: int, last: str | None = None) -> dict[int, int]:
+        """Slot order "oldest first": the memos in slots 0..slot_count-1, sorted by when
+        they were made, oldest in slot 0, with no gaps. `last`, if given, goes after all
+        the others. Returns {old slot: new slot} for those that moved."""
+        with self.lock:
+            held = [(s, self.slots[s]) for s in self.slots if s < slot_count]
+            held.sort(key=lambda h: (self._cache.get(h[1], {}).get("created", ""), self._cache.get(h[1], {}).get("number", 0)))
+            if last is not None:
+                held = [h for h in held if h[1] != last] + [(self.slots_of(last), last)]
+            moved = {}
+            for new, (old, mid) in enumerate(held):
+                if old != new:
+                    moved[old] = new
+            if not moved:
+                return {}
+            for old, _ in held:
+                self.slots.pop(old, None)
+            for new, (old, mid) in enumerate(held):
+                self.slots[new] = mid
+                memo = self._cache.get(mid)
+                if memo is not None and memo.get("slot") != new:
+                    memo["slot"] = new
+                    self.save(memo)
+            self._save_index()
+            return moved
+
+    def slots_of(self, memo_id: str) -> int:
+        return next((s for s, m in self.slots.items() if m == memo_id), -1)
+
     def unqueue(self, memo_id: str) -> None:
         """Take a memo out of the queue: it stays in the archive."""
         with self.lock:

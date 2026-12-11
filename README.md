@@ -22,10 +22,14 @@ The memo stays in its slot:
 
 The **summary slip** lists every slot with its reminder, then the queue, then any reminders for memos that are in neither. Short notes and lists print in full. A note longer than about two lines prints a one-sentence summary, marked with a small box of three lines under its slot number: the local LLM writes it in the background once the memo has printed and the device is idle, so the slip never waits for it. Hold that slot to print the whole note.
 
+Holding a slot or the Knob fills a gold bar along the Pixels, so you can see the print coming; let go before it's full and nothing prints.
+
+**Slot order** (Settings → Slots) is **oldest first** by default: memos sit in the order you made them, the oldest in slot 1 and the newest last. Clear a slot and every memo after it moves along one slot, and a new memo goes after the last. Choose **Each memo stays in its slot** to keep memos where they were recorded instead; a new one then fills the first empty slot.
+
 When every slot is full, what happens next is up to the **When every slot is full** setting (Settings → Slots):
 
-* **Queue** (the default): new memos wait in a queue. Their receipts are marked QUEUED and say where they are in line. They also ask you to listen to a slot and triple-press it to delete it. Once a slot is cleared, the first memo in the queue moves into it (it chimes and the slot flashes). The web UI lists the queue under the slots, and the agenda prints it.
-* **Overwrite**: a new memo goes into the slot holding the **oldest** memo. The older memo isn't lost: it moves to the archive in the web UI, where you can download it or put it back in a slot.
+* **Queue** (the default): new memos wait in a queue. Their receipts are marked QUEUED and say where they are in line. They also ask you to listen to a slot and triple-press it to delete it. Once a slot is cleared, the first memo in the queue moves in (with oldest first, after the last memo; it chimes and the slot flashes). The web UI lists the queue under the slots, and the agenda prints it.
+* **Overwrite**: a new memo replaces the **oldest** memo (with oldest first, the rest move along and the new one goes last). The older memo isn't lost: it moves to the archive in the web UI, where you can download it or put it back in a slot.
 
 ## Things you can say
 

@@ -516,9 +516,11 @@ void pollKnob(int ki, uint32_t now) {
     k.down = true;
     k.downAt = now;
     k.longSent = false;
+    Bridge.notify("knob_down", ki);  // so Linux can show the hold filling up on the Pixels
   } else if (!pressed && k.down) {
     k.down = false;
     if (!k.longSent) Bridge.notify("knob_click", ki);
+    Bridge.notify("knob_up", ki);
   }
   if (k.down && !k.longSent && now - k.downAt >= KNOB_LONG_MS) {
     k.longSent = true;

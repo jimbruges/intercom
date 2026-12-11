@@ -13,6 +13,7 @@
     listening paused          the first LED dim red (switched off in the web UI)
     reminder ringing          orange flash
     knob turned               white bar: the volume, for a moment
+    holding to print          a gold bar filling up over the hold (slot or Knob)
 """
 
 from __future__ import annotations
@@ -144,6 +145,17 @@ def volume(percent: float) -> Frame:
     for k in range(N):
         lit = min(1.0, max(0.0, n - k))
         out.append(_scale((255, 255, 255), lit) if lit > 0 else (6, 6, 6))  # dim ticks show the scale
+    return out
+
+
+def hold(progress: float) -> Frame:
+    """Holding a slot or the Knob to print: a gold bar (the printing colour) fills
+    left to right over the hold, over dim ticks that show how far it has to go."""
+    n = max(0.0, min(1.0, progress)) * N
+    out = []
+    for k in range(N):
+        lit = min(1.0, max(0.0, n - k))
+        out.append(_scale(GOLD, lit) if lit > 0.05 else (8, 6, 0))
     return out
 
 

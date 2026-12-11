@@ -133,6 +133,28 @@ def next_slot() -> int | None:
     return slot
 
 
+def shift_mode() -> bool:
+    return settings.get("slot_order", "shift") == "shift"
+
+
+def compact_slots(last: str | None = None) -> None:
+    """Oldest-first slot order: close any gap left by a cleared slot, so the memos keep
+    the order they were made in and the next one goes after the last. Not while a memo
+    is being recorded into a slot: it closes up once that memo is saved."""
+    if not shift_mode() or (recording_slot is not None and recording_slot != QUEUE):
+        return
+    moved = store.compact(slot_count(), last=last)
+    if not moved:
+        return
+    for old, new in moved.items():  # what's flashing or playing moves with its memo
+        if old in printing_slots:
+            printing_slots[new] = printing_slots.pop(old)
+    cur = player.current
+    if cur is not None and cur.get("slot") in moved:
+        cur["slot"] = moved[cur["slot"]]
+    note_event("Slots moved along: " + ", ".join(f"{o + 1}→{n + 1}" for o, n in sorted(moved.items())))
+
+
 def fill_from_queue() -> None:
     """A slot was freed: the first memo in the queue moves into it."""
     if not store.queue:
@@ -186,11 +208,13 @@ def on_rec_finish(slot: int, audio: np.ndarray, info: dict) -> None:
     claim_early(memo["id"], audio)
     if old:
         note_event(f"Slot {slot + 1}: memo #{old['number']} moved to the archive")
+    # oldest first: recorded over the oldest, the new memo goes after the rest (and any gap closes)
+    compact_slots(last=memo["id"] if old and target is not None else None)
     if target is None:
         note_event(f"Memo #{memo['number']} queued, number {store.queue_position(memo['id'])} in line: every slot is full "
                    f"({memo['duration']:.0f} s)", "saved")
     else:
-        note_event(f"Memo #{memo['number']} saved in slot {slot + 1} ({memo['duration']:.0f} s)", "saved")
+        note_event(f"Memo #{memo['number']} saved in slot {memo['slot'] + 1} ({memo['duration']:.0f} s)", "saved")
     if settings["confirm_sound"]:
         player.play(fx.announcement(None, "chime", preset=settings["fx"]), "saved chime", kind="raw")
     processing.add(memo["id"])
@@ -457,6 +481,7 @@ def clear_slot(slot: int) -> None:
     if player.playing_slot == slot:
         player.stop()
     store.clear_slot(slot)
+    compact_slots()
     if not settings["delete_keeps_audio"]:
         store.delete(memo["id"])
         note_event(f"Slot {slot + 1} cleared, memo #{memo['number']} deleted")
@@ -544,13 +569,56 @@ press = {}  # slot -> {"count": n, "deadline": t, "held": bool}
 press_lock = threading.Lock()
 
 
+# a press that will print if it's held: the Pixels fill a bar over the hold
+holding: dict = {}  # {"since": monotonic, "secs": hold length, "fired": monotonic or 0}
+HOLD_SHOW_AFTER_S = 0.15  # a tap is shorter: no bar for those
+HOLD_DONE_SHOW_S = 0.4    # the full bar stays this long once the hold fires
+
+
+def hold_start(secs: float) -> None:
+    holding.clear()
+    holding.update(since=time.monotonic(), secs=max(0.2, secs), fired=0.0)
+
+
+def hold_fired() -> None:
+    if holding:
+        holding["fired"] = time.monotonic()
+
+
+def hold_end() -> None:
+    if holding and not holding.get("fired"):
+        holding.clear()
+
+
+def hold_progress() -> float | None:
+    """0..1 while a print-hold is under way (or just done), else None."""
+    if not holding:
+        return None
+    now = time.monotonic()
+    if holding["fired"]:
+        if now - holding["fired"] > HOLD_DONE_SHOW_S:
+            holding.clear()
+            return None
+        return 1.0
+    held = now - holding["since"]
+    if held < HOLD_SHOW_AFTER_S:
+        return None
+    if held > holding["secs"] + 2:  # the release never came (a lost event): drop it
+        holding.clear()
+        return None
+    return min(1.0, (held - HOLD_SHOW_AFTER_S) / max(0.05, holding["secs"] - HOLD_SHOW_AFTER_S))
+
+
 def on_pad_down(pad: int) -> None:
+    if recording_slot is None:  # holding a slot prints it (an empty one prints the summary)
+        hold_start(settings["hold_ms"] / 1000)
     with press_lock:
         p = press.setdefault(int(pad), {"count": 0, "deadline": 0.0, "held": False})
         p["held"] = False
 
 
 def on_pad_hold(pad: int) -> None:
+    hold_fired()
     with press_lock:
         p = press.setdefault(int(pad), {"count": 0, "deadline": 0.0, "held": False})
         p["held"] = True
@@ -560,6 +628,7 @@ def on_pad_hold(pad: int) -> None:
 
 
 def on_pad_up(pad: int, ms: int) -> None:
+    hold_end()
     fire = None
     with press_lock:
         p = press.setdefault(int(pad), {"count": 0, "deadline": 0.0, "held": False})
@@ -772,9 +841,21 @@ def on_knob_click(knob: int) -> None:
     """Press: nothing (turn for volume, hold for the summary)."""
 
 
+KNOB_LONG_S = 0.7  # the sketch's KNOB_LONG_MS
+
+
+def on_knob_down(knob: int) -> None:
+    hold_start(KNOB_LONG_S)
+
+
+def on_knob_up(knob: int) -> None:
+    hold_end()
+
+
 def on_knob_long(knob: int) -> None:
     """Hold: print the summary (reminders coming up, every slot, the queue)."""
     global _last_summary
+    hold_fired()
     if time.monotonic() - _last_summary < 4:  # holding twice in a row doesn't print it twice
         return
     _last_summary = time.monotonic()
@@ -800,6 +881,8 @@ Bridge.provide("pad_hold", logged(on_pad_hold))
 Bridge.provide("knob_turn", logged(on_knob_turn))
 Bridge.provide("knob_click", logged(on_knob_click))
 Bridge.provide("knob_long", logged(on_knob_long))
+Bridge.provide("knob_down", logged(on_knob_down))
+Bridge.provide("knob_up", logged(on_knob_up))
 
 
 # ---------------------------------------------------------------------------
@@ -861,6 +944,9 @@ def activity() -> tuple[str, str]:
     now = time.monotonic()
     if now - moments["volume"] < VOLUME_SHOW_S:
         return "volume", f"volume {settings['volume']:.0f}%"
+    hp = hold_progress()
+    if hp is not None:
+        return "hold", "printing" if hp >= 1 else "hold to print"
     ringing = [m for m in (store.in_slot(s) for s in range(slot_count())) if m and (m.get("alarm") or {}).get("state") == "ringing"]
     if ringing:
         return "ringing", f"reminder ringing: memo #{ringing[0]['number']}"
@@ -894,6 +980,8 @@ def pixels_frame(t: float) -> list[tuple[int, int, int]]:
         return leds.volume(settings["volume"])
     if key == "ringing":
         return leds.alarm(t)
+    if key == "hold":
+        return leds.hold(hold_progress() or 1.0)
     if key in ("speaking", "armed"):
         return leds.meter(_mic_level, dim=key == "armed")
     if key in leds.STAGES:
@@ -1013,6 +1101,7 @@ def loop() -> None:
     if now - _last_alarm_check > 1.0:
         _last_alarm_check = now
         check_alarms()
+        compact_slots()  # after a delete or a web UI move too
         fill_from_queue()
         for s, until in list(printing_slots.items()):
             if until < now and not printer.busy:
