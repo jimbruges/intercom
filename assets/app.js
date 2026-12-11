@@ -2,8 +2,24 @@
 "use strict";
 
 const $ = (s, el = document) => el.querySelector(s);
-// slots are named as the hardware is printed: module number + button letter (1A … 4C)
-const slotName = (i) => `${Math.floor(i / 3) + 1}${"ABC"[i % 3]}`;
+// Slot names (Settings → Slots, python/slotnames.py): "icon" = where the module sits on
+// the case (a 2x2 of small boards, its own filled) + the button's letter; "letters" = 1A … 4C;
+// "numbers" = 1 … 12. Text that can't hold a drawing (menus) uses 1A … 4C.
+const slotStyle = () => (state && state.slot_names) || "icon";
+const slotName = (i) => slotStyle() === "numbers" ? String(i + 1) : `${Math.floor(i / 3) + 1}${"ABC"[i % 3]}`;
+function modulePips(module) {
+  const boards = [0, 1, 2, 3].map((k) => {
+    const x = 1 + (k % 2) * 11, y = 2 + Math.floor(k / 2) * 7;
+    return k === module
+      ? `<rect x="${x}" y="${y}" width="9" height="5" rx="1.3" fill="currentColor"/>`
+      : `<rect x="${x + 0.6}" y="${y + 0.6}" width="7.8" height="3.8" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/>`;
+  }).join("");
+  return `<svg class="pips" width="22" height="16" viewBox="0 0 22 16" aria-hidden="true">${boards}</svg>`;
+}
+// the slot's name as HTML: the module icon + letter where it can be drawn (4 modules), else text
+const slotLabel = (i) => slotStyle() === "icon" && Math.floor(i / 3) < 4
+  ? `<span class="slot-name" title="slot ${slotName(i)}">${modulePips(Math.floor(i / 3))}${"ABC"[i % 3]}</span>`
+  : `<span class="slot-name">${slotName(i)}</span>`;
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -89,6 +105,7 @@ function render() {
 
   const box = $("#slots");
   box.innerHTML = "";
+  box.classList.toggle("two-up", state.slots.length === 12); // 4 modules sit 2x2 on the case
   const perModule = 3;
   for (let i = 0; i < state.slots.length; i += perModule) {
     const mod = document.createElement("div");
@@ -142,7 +159,7 @@ function slotCard(s) {
     else if (m.intent.category && m.intent.category !== "note") tags.push(`<span class="tag">${esc(m.intent.category)}</span>`);
   }
   el.innerHTML = `
-    <div class="n">${slotName(s.slot)} <span class="led ${LED[s.state]}"></span></div>
+    <div class="n">${slotLabel(s.slot)} <span class="led ${LED[s.state]}"></span></div>
     ${m ? `${tags.join("")}<div class="t">${esc((m.note || {}).title || "")}</div><div class="b">${esc(memoText(m))}</div>
       ${m.alarm_when ? `<div class="alarm">⏰ ${esc(m.alarm_when)} (${esc(m.alarm_in)})</div>` : ""}
       ${m.alarm && m.alarm.state === "ringing" ? `<div class="alarm">⏰ NOW</div>` : ""}`
@@ -157,7 +174,7 @@ async function openMemo(id) {
   const m = await api("GET", `/api/memo/${id}`);
   const d = $("#detail");
   d.hidden = false;
-  $("#d-title").textContent = `Memo #${m.number}` + (m.slot != null ? ` · slot ${slotName(m.slot)}` : m.queue_pos ? ` · queued (${m.queue_pos} in line)` : " · archive");
+  $("#d-title").innerHTML = `Memo #${m.number}` + (m.slot != null ? ` · slot ${slotLabel(m.slot)}` : m.queue_pos ? ` · queued (${m.queue_pos} in line)` : " · archive");
   const n = m.note || {};
   $("#d-note-title").value = n.title || "";
   $("#d-note-body").value = n.body || "";
@@ -276,7 +293,7 @@ async function loadArchive() {
     const opts = Array.from({ length: n }, (_, i) => `<option value="${i}">slot ${slotName(i)}</option>`).join("");
     row.innerHTML = `<div class="meta">#${m.number}<br>${m.created.slice(5, 16).replace("T", " ")}</div>
       <div><div class="txt">${esc((m.note || {}).title || memoText(m))}</div>
-      <div class="meta">${m.duration.toFixed(0)} s · ${m.slot != null ? "slot " + slotName(m.slot) : m.queue_pos ? "queued #" + m.queue_pos : "archive"}</div></div>
+      <div class="meta">${m.duration.toFixed(0)} s · ${m.slot != null ? "slot " + slotLabel(m.slot) : m.queue_pos ? "queued #" + m.queue_pos : "archive"}</div></div>
       <div class="acts"><button class="chip open">open</button><a class="chip" href="/api/memo/${m.id}/audio">wav</a>
       ${m.slot == null ? `<select class="assign"><option value="">put in…</option>${opts}</select>` : ""}</div>`;
     $(".open", row).onclick = () => openMemo(m.id);

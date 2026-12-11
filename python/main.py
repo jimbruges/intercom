@@ -45,6 +45,7 @@ import clock as clockmod
 import fx
 import hostlink
 import leds
+import slotnames
 from slotnames import slot_name
 import parse
 import receipts
@@ -81,6 +82,7 @@ def data_dir() -> Path:
 
 DATA = data_dir()
 settings = Settings(DATA / "settings.json")
+slotnames.configure(lambda: settings["slot_names"])
 store = Store(DATA)
 clock = clockmod.Clock(DATA / "clock.json")
 if settings["timezone"] != clock.tz_name:
@@ -1268,6 +1270,7 @@ def state() -> dict:
     return {
         "slots": [{"slot": s, "state": slot_state(s), "memo": memo_view(store.in_slot(s))} for s in range(n)],
         "next_slot": next_slot(),
+        "slot_names": slotnames.slot_style(),
         "queue": [memo_view(m) for m in store.queued()],
         "full_slots": settings["full_slots"],
         "recording": recording_slot,

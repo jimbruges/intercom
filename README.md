@@ -28,7 +28,15 @@ The **summary slip** lists every slot with its reminder, then the queue, then an
 
 Holding a slot or the Knob fills a gold bar along the Pixels, so you can see the print coming; let go before it's full and nothing prints.
 
-**Slot names** follow the labels on the hardware: the module's number, then the letter printed beside the button. The first module's buttons are slots **1A, 1B, 1C**, the second's **2A, 2B, 2C**, and so on up to **4C**. Modules are numbered in the order they were plugged in (see below), so it helps to mark 1 to 4 beside them on the case. The web UI, the log and the printed slips all use these names.
+**Slot names** (Settings → Slots) come in three styles, on the slips and in the web UI:
+
+| Style | Looks like | |
+|---|---|---|
+| **Where the module sits** (default) | a 2×2 of small boards with one filled in, then the button's letter | the filled board is the module's place on the case: top left, top right, bottom left, bottom right |
+| **Module number + letter** | 1A, 1B, 1C, 2A … 4C | the letter is the one printed beside the button |
+| **Numbers** | 1 … 12 | in order, three per module |
+
+Modules are numbered in the order they were plugged in (see below), so plug them in top left, top right, bottom left, bottom right. The log names slots 1A … 4C, or by number in the Numbers style. The icon only has room for four modules: a fifth and later are named 5A and so on.
 
 **Slot order** (Settings → Slots) is **oldest first** by default: memos sit in the order you made them, the oldest in slot 1A and the newest last. Clear a slot and every memo after it moves along one slot, and a new memo goes after the last. Choose **Each memo stays in its slot** to keep memos where they were recorded instead; a new one then fills the first empty slot.
 

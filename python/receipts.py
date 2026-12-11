@@ -29,7 +29,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from slotnames import slot_name
+from slotnames import LETTERS, drawn_as_icon, slot_name, slot_style
 
 WIDTH = 384
 MARGIN = 10
@@ -256,6 +256,35 @@ def checkbox(d: ImageDraw.ImageDraw, x: int, y: int, s: int = 16) -> None:
     d.rectangle((x, y, x + s, y + s), outline=0, width=2)
 
 
+def module_icon(d: ImageDraw.ImageDraw, x: int, y: int, module: int, w: int = 12, h: int = 7, gap: int = 3) -> int:
+    """Which Buttons module, as a 2x2 of small boards laid out like the modules on
+    the case (1 top left, 2 top right, 3 bottom left, 4 bottom right), wider than
+    tall like a Modulino: its own filled, the other three outlined. Returns the width."""
+    for k in range(4):
+        bx, by = x + (k % 2) * (w + gap), y + (k // 2) * (h + gap)
+        box = (bx, by, bx + w - 1, by + h - 1)
+        if k == module:
+            d.rounded_rectangle(box, radius=2, fill=0)
+        else:
+            d.rounded_rectangle(box, radius=2, fill=1, outline=0, width=2 if h >= 7 else 1)
+    return 2 * w + gap
+
+
+def draw_slot(d: ImageDraw.ImageDraw, x: int, y: int, slot: int, f) -> int:
+    """The slot's name inline in a line of text that starts at y (the small module
+    icon + letter, or the name as text); returns the x after it."""
+    if not drawn_as_icon(slot):
+        name = slot_name(slot)
+        d.text((x, y), name, font=f, fill=0)
+        return x + int(f.getlength(name))
+    w, h, gap = 9, 5, 2
+    iy = y + (f.getmetrics()[0] - (2 * h + gap)) // 2 + 1
+    x += module_icon(d, x, iy, slot // 3, w, h, gap) + 3
+    letter = LETTERS[slot % 3]
+    d.text((x, y), letter, font=f, fill=0)
+    return x + int(f.getlength(letter))
+
+
 def fmt_clock(dt: datetime) -> str:
     return dt.strftime("%I:%M%p").lstrip("0")
 
@@ -301,8 +330,20 @@ def memo_receipt(memo: dict, now: datetime | None = None, settings: dict | None 
     label = CATEGORY_LABELS.get(intent.get("category", "note"), "MEMO")
     if alarm_due:
         label = "TIMER'S UP" if (memo.get("reminder") or {}).get("kind") == "timer" else "REMINDER NOW"
-    corner = f"SLOT {slot_name(memo['slot'])}" if memo.get("slot") is not None else ("QUEUED" if queue else "")
-    c.bar(f"{settings.get('device_name', 'INTERCOM').upper()} · {label}", corner, font("cond", 20))
+    slot = memo.get("slot")
+    corner = f"SLOT {slot_name(slot)}" if slot is not None else ("QUEUED" if queue else "")
+    pips = slot is not None and drawn_as_icon(slot)
+    bar_top, bf = c.y, font("cond", 20)
+    c.bar(f"{settings.get('device_name', 'INTERCOM').upper()} · {label}", "" if pips else corner, bf)
+    if pips:  # SLOT, the module icon (on white, so it reads over the grey band), the letter
+        asc, letter = bf.getmetrics()[0], LETTERS[slot % 3]
+        xr = WIDTH - MARGIN - c.width(letter, bf)
+        c.d.text((xr, bar_top + 6), letter, font=bf, fill=0, stroke_width=3, stroke_fill=1)
+        iw, ih = 2 * 11 + 3, 2 * 6 + 3
+        ix, iy = xr - 6 - iw, bar_top + 6 + (asc - ih) // 2 + 2
+        c.d.rounded_rectangle((ix - 3, iy - 3, ix + iw + 2, iy + ih + 2), radius=4, fill=1)
+        module_icon(c.d, ix, iy, slot // 3, 11, 6, 3)
+        c.d.text((ix - 12 - c.width("SLOT", bf), bar_top + 6), "SLOT", font=bf, fill=0, stroke_width=3, stroke_fill=1)
     c.space(4)
     c.text(created.strftime("%a %-d %b %Y").upper(), font("monob", 18), gap=0)
     c.y -= font("monob", 18).getmetrics()[0] + font("monob", 18).getmetrics()[1]
@@ -370,7 +411,15 @@ def memo_receipt(memo: dict, now: datetime | None = None, settings: dict | None 
         if extra:
             c.text(" · ".join(extra), font("sans", 15), x=MARGIN + 42, gap=2)
         if memo.get("slot") is not None:
-            c.text(f"Slot {slot_name(memo['slot'])} will flash. Tap to hear it, hold to print it.", font("sans", 14), x=MARGIN + 42)
+            sf = font("sans", 14)
+            if drawn_as_icon(memo["slot"]):  # the icon can't go through text wrapping: its own line
+                c.d.text((MARGIN + 42, c.y), "Slot", font=sf, fill=0)
+                x = draw_slot(c.d, MARGIN + 42 + c.width("Slot ", sf), c.y, memo["slot"], sf)
+                c.d.text((x + 4, c.y), "will flash.", font=sf, fill=0)
+                c.y += sum(sf.getmetrics()) + 2
+                c.text("Tap to hear it, hold to print it.", sf, x=MARGIN + 42)
+            else:
+                c.text(f"Slot {slot_name(memo['slot'])} will flash. Tap to hear it, hold to print it.", sf, x=MARGIN + 42)
         elif queue:
             c.text("The bell will ring. Waiting for a slot.", font("sans", 14), x=MARGIN + 42)
         else:
@@ -464,7 +513,8 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
     c.text(now.strftime("%A %-d %B").upper(), font("monob", 16), gap=2)
     c.rule(2)
     c.space(5)
-    indent = MARGIN + 38
+    icons = slot_style() == "icon"
+    indent = MARGIN + (60 if icons else 38)  # the icon + letter badge is wider
     body_f, small_f, alarm_f = font("sans", 18), font("sans", 15), font("cond", 17)
     summarised: list[dict] = []
 
@@ -489,17 +539,25 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
         alarm_at(x, c.y, when)
         c.y += sum(alarm_f.getmetrics()) + 1
 
-    def badge(top: int, label: str, filled: bool = True) -> None:
+    def badge(top: int, label: str | int, filled: bool = True) -> None:
+        """A label ("Q1") or a slot (an int): its name, or the module icon + its letter."""
+        x0, w = MARGIN, 26
+        if isinstance(label, int):
+            if drawn_as_icon(label):
+                module_icon(c.d, MARGIN, top + 3, label // 3)
+                x0, w, label = MARGIN + 31, 20, LETTERS[label % 3]
+            else:
+                label = slot_name(label)
         if filled:
-            c.d.rounded_rectangle((MARGIN, top + 1, MARGIN + 26, top + 23), radius=5, fill=0)
+            c.d.rounded_rectangle((x0, top + 1, x0 + w, top + 23), radius=5, fill=0)
         else:
-            c.d.rounded_rectangle((MARGIN, top + 1, MARGIN + 26, top + 23), radius=5, outline=0, width=2)
-        size, dy = {1: (16, 3), 2: (14, 4)}.get(len(label), (12, 5))  # slot names are "1A"…"4C"
+            c.d.rounded_rectangle((x0, top + 1, x0 + w, top + 23), radius=5, outline=0, width=2)
+        size, dy = {1: (16, 3), 2: (14, 4)}.get(len(label), (12, 5))  # "7", "1A", "Q1"…
         lf = font("bold", size)
-        c.d.text((MARGIN + 13 - c.width(label, lf) // 2, top + dy), label, font=lf,
+        c.d.text((x0 + w // 2 - c.width(label, lf) // 2, top + dy), label, font=lf,
                  fill=1 if filled else 0)
 
-    def memo_block(label: str, m: dict) -> None:
+    def memo_block(label: str | int, m: dict) -> None:
         note = m.get("note") or {}
         top = c.y
         badge(top, label)
@@ -533,11 +591,20 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
     empty = []
     for slot, m in slots:
         if m:
-            memo_block(slot_name(slot), m)
+            memo_block(slot, m)
         else:
-            empty.append(slot_name(slot))
-    if empty:
-        c.text(("Empty: slot " if len(empty) == 1 else "Empty: slots ") + ", ".join(empty), small_f, gap=2)
+            empty.append(slot)
+    if empty and icons:
+        c.d.text((MARGIN, c.y), "Empty:", font=small_f, fill=0)
+        x = start = MARGIN + c.width("Empty:", small_f) + 8
+        for slot in empty:
+            if x > start and x + 34 > WIDTH - MARGIN:
+                c.y += sum(small_f.getmetrics()) + 2
+                x = start
+            x = draw_slot(c.d, x, c.y, slot, small_f) + 12
+        c.y += sum(small_f.getmetrics()) + 2
+    elif empty:
+        c.text(("Empty: slot " if len(empty) == 1 else "Empty: slots ") + ", ".join(map(slot_name, empty)), small_f, gap=2)
         c.space(3)
 
     if queued:

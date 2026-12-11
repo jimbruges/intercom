@@ -95,6 +95,10 @@ h3 { margin: 18px 0 6px; font-size: 14px; text-transform: uppercase; color: var(
 
 /* slots: three to a Modulino Buttons module */
 .slots { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
+@media (min-width: 760px) { .slots.two-up { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.slot-name { white-space: nowrap; }
+.slot-name .pips { vertical-align: -3px; margin-right: 3px; }
+.slot .n .slot-name { font-size: 15px; }
 .module { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 6px; border-radius: 10px; background: #1d6f6a22; border: 1px dashed var(--line); }
 .slot {
   position: relative; min-height: 132px; border-radius: 8px; padding: 8px; cursor: pointer;
