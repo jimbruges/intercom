@@ -433,6 +433,7 @@ def _title(t: str) -> str:
 _THAT = r"(?:that|this|all that|all of that|that last (?:bit|part|one)|the last (?:bit|part|one)|everything|what i (?:just )?said)"
 _RESTART = (
     r"(?:cancel|scratch|scrap|strike|delete|erase|undo|ignore|forget|disregard|bin|drop) " + _THAT
+    + r"|(?:i'?ll|i will|let me|let's|i'?d|i'?m going to|i'?m gonna|gonna|just) (?:scratch|scrap|strike|disregard|ignore|forget|undo|erase) " + _THAT
     + r"|never ?mind(?: " + _THAT + r")?"
     + r"|(?:i )?take (?:that|it) back"
     + r"|(?:(?:let me|let's|i'?ll|i'?m going to|i'?m gonna|gonna|i need to|i want to) )?(?:start|begin) (?:again|over|afresh)"
@@ -453,6 +454,23 @@ SWAP_RE = re.compile(r"\b(" + _DET + r")?([\w'-]+)(,?\s+(?:i mean|sorry|no|or ra
                      + r")?([\w'-]+)(?=(\s*(?:[,.!?;]|$))?)", re.I)
 # "make... make a look", "to the - to the shop": a word or a few said twice in a row
 STUTTER_RE = re.compile(r"\b((?:[\w']+\s+){0,3}[\w']+)(?:\s*(?:\.\.\.|…|-+|,))?\s+\1\b", re.I)
+
+
+def kept_from(text: str) -> int:
+    """Where what you kept starts in `text`, as apply_corrections sees it: just after the last
+    "scratch that" (and an "actually," after it). 0 when nothing was withdrawn, or when the
+    withdrawal ends the memo (then what came before is kept). For cutting the recording."""
+    off = 0
+    for _ in range(5):
+        sub = text[off:]
+        hits = list(RESTART_RE.finditer(sub))
+        if not hits:
+            break
+        after = sub[hits[-1].end():]
+        if not re.search(r"\w", after):
+            break
+        off += hits[-1].end() + RESTART_LEAD_RE.match(after).end()
+    return off
 
 
 def apply_corrections(text: str) -> str:

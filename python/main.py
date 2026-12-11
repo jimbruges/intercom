@@ -416,15 +416,33 @@ def make_tidy_audio(memo: dict, audio: np.ndarray | None = None) -> None:
         audio = store.audio(memo["id"])
     if audio is None:
         return
+    # what you withdrew ("...scratch that.") goes from the playback copy too: it starts at
+    # the first word you kept
+    withdrawn = 0.0
+    spoken = [(float(s), float(e), str(w).strip()) for s, e, w in words]
+    starts, pos = [], 0
+    for _, _, w in spoken:
+        starts.append(pos)
+        pos += len(w) + 1
+    cut = parse.kept_from(" ".join(w for _, _, w in spoken))
+    first = next((i for i, c in enumerate(starts) if c >= cut), None) if cut else None
+    if first:
+        withdrawn = max(spoken[first - 1][1], spoken[first][0] - 0.15)
+        audio = audio[int(withdrawn * fx.SR):]
+        words = [(s - withdrawn, e - withdrawn, w) for s, e, w in spoken[first:]]
     try:
         tidied, stats = audioedit.tidy_audio(audio, words, fx.SR, float(settings["max_pause_s"]), float(settings["keep_pause_s"]))
     except Exception:  # noqa: BLE001
         log.exception("tidying the audio of memo #%s", memo.get("number"))
         return
+    if withdrawn:
+        stats["withdrawn_s"] = round(withdrawn, 2)
+        stats["before_s"] = round(stats["before_s"] + withdrawn, 2)
+        note_event(f"Memo #{memo['number']}: cut the first {withdrawn:.1f} s from playback (you took it back)")
     store.save_tidy(memo["id"], tidied)
     memo["tidy_audio"] = stats
     store.save(memo)
-    if stats["before_s"] - stats["after_s"] >= 0.3:
+    if stats["before_s"] - stats.get("withdrawn_s", 0) - stats["after_s"] >= 0.3:
         note_event(f"Memo #{memo['number']}: cut {stats['fillers']} um(s) and {stats['pauses']} long pause(s), "
                    f"{stats['before_s']:.1f} s -> {stats['after_s']:.1f} s")
 
