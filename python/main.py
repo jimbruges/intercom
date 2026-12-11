@@ -703,8 +703,9 @@ def _gesture(slot: int, g: str) -> None:
     if recording_slot == QUEUE and g in ("tap", "hold"):
         listener.finish_now()  # recording into the queue: no slot flashes, so any slot ends it
         return
-    if g == "press":  # an empty slot pressed down: start recording now
+    if g == "press":  # an empty slot pressed down: start recording now, even with the mic muted
         if recording_slot is None and store.in_slot(slot) is None:
+            player.stop()  # so the speaker doesn't drown you out (or end up in the memo)
             if not listener.record_now(slot):
                 note_event(f"Slot {slot + 1}: can't record, no microphone ({listener.last_error or listener.device_status})", "error")
         return

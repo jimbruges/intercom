@@ -20,6 +20,8 @@ The memo stays in its slot:
 | press an **empty** slot | record into that slot now: it starts as you press. Let go straight away and it records until you pause (or tap it again) |
 | hold an **empty** slot while you talk | push to talk: letting go ends the memo |
 
+Pressing an empty slot records even with the mic muted (the Knob's press): the Pixels show your voice while it records and go back to dim red after. It also stops anything playing, so the speaker doesn't end up in the memo.
+
 The **summary slip** lists every slot with its reminder, then the queue, then any reminders for memos that are in neither. Short notes and lists print in full. A note longer than about two lines prints a one-sentence summary, marked with a small box of three lines under its slot number: the local LLM writes it in the background once the memo has printed and the device is idle, so the slip never waits for it. Hold that slot to print the whole note.
 
 Holding a slot or the Knob fills a gold bar along the Pixels, so you can see the print coming; let go before it's full and nothing prints.

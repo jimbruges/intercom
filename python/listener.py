@@ -332,7 +332,8 @@ class Listener:
         levels, start = self.detector.step(x, recording=self.rec is not None)
         if self.rec is not None:
             self.rec.blocks.append(x)
-            if self.detector.still_talking(levels.db, levels.voiced) and not muted:
+            # a slot pressed to record hears everything: neither the mute, the speaker nor the printer hold it back
+            if self.detector.still_talking(levels.db, levels.voiced) and (not muted or self.rec.manual):
                 self.rec.last_sound = time.monotonic()
                 if levels.voiced:
                     self.rec.voiced_blocks += 1
