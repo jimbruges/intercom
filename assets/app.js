@@ -48,7 +48,8 @@ function renderLevels(l) {
   $("#meter").classList.toggle("rec", l.state === "recording");
   const words = { idle: "listening", armed: "closer...", recording: `recording ${l.seconds.toFixed(0)} s`, muted: "speaker busy", off: "mic muted" };
   $("#meter-state").textContent = l.activity || words[l.state] || l.state;  // what the device is doing, as the Pixels show it
-  $("#meter-db").textContent = `${l.db.toFixed(0)} dB · room ${l.floor.toFixed(0)} · trigger ${l.trigger.toFixed(0)}`;
+  $("#meter-db").textContent = l.state === "off" && state && !state.mic.listening ? "mic muted · nothing heard or kept"
+    : `${l.db.toFixed(0)} dB · room ${l.floor.toFixed(0)} · trigger ${l.trigger.toFixed(0)}`;
   $("#onair").classList.toggle("on", l.state === "recording");
   renderPixels(l.pixels);
 }
@@ -143,7 +144,7 @@ function slotCard(s) {
     ${m ? `${tags.join("")}<div class="t">${esc((m.note || {}).title || "")}</div><div class="b">${esc(memoText(m))}</div>
       ${m.alarm_when ? `<div class="alarm">⏰ ${esc(m.alarm_when)} (${esc(m.alarm_in)})</div>` : ""}
       ${m.alarm && m.alarm.state === "ringing" ? `<div class="alarm">⏰ NOW</div>` : ""}`
-      : `<div class="b">${s.state === 2 ? "recording..." : s.slot === state.next_slot ? "next memo goes here" : "empty"}<br><small>tap to record</small></div>`}`;
+      : `<div class="b">${s.state === 2 ? "recording..." : s.slot === state.next_slot ? "next memo goes here" : "empty"}<br><small>press to record</small></div>`}`;
   el.onclick = () => (m ? openMemo(m.id) : api("POST", "/api/slot", { slot: s.slot, gesture: "tap" }));
   return el;
 }

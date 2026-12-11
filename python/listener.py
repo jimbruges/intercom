@@ -301,6 +301,10 @@ class Listener:
             if chunk is None or len(chunk) == 0:
                 time.sleep(0.01)
                 continue
+            if self.drop_while_muted():
+                carry = carry[:0]
+                del chunk  # thrown away as it's read: not analysed, not buffered, not kept
+                continue
             x = np.asarray(chunk).reshape(-1).astype(np.float32) / 32768.0
             gain = 10 ** (float(self.s.get("mic_gain_db", 0)) / 20)
             if gain != 1:
@@ -314,6 +318,20 @@ class Listener:
                 mic.stop()
             except Exception:  # noqa: BLE001
                 pass
+
+    def drop_while_muted(self) -> bool:
+        """The mic is muted (the Knob's press, or the web UI): nothing it picks up is used.
+        The device stays open, so a slot pressed to record starts at once, but until then
+        every block is dropped unread: no pre-roll, no level, no background estimate.
+        True while that's so."""
+        if self.rec is not None or self._cmd or self.s.get("auto_listen", True):
+            return False
+        if self._pre:
+            self._pre.clear()  # what it had buffered from before the mute goes too
+        if self.levels.state != "off" or self.levels.db > -90:
+            self.levels = Levels(state="off", floor=self.levels.floor)
+        self._emit_levels()
+        return True
 
     def _block(self, x: np.ndarray) -> None:
         while self._cmd:

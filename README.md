@@ -20,7 +20,9 @@ The memo stays in its slot:
 | press an **empty** slot | record into that slot now: it starts as you press. Let go straight away and it records until you pause (or tap it again) |
 | hold an **empty** slot while you talk | push to talk: letting go ends the memo |
 
-Pressing an empty slot records even with the mic muted (the Knob's press): the Pixels show your voice while it records and go back to dim red after. It also stops anything playing, so the speaker doesn't end up in the memo.
+**Muting the mic.** Press the Knob, or the **listening** button at the top of the web UI, to mute the mic. The Pixels glow dim red and the web UI says "mic muted". While it's muted the mic stays open, but **nothing it picks up is used**: the audio is thrown away as it's read. It isn't recorded, buffered (not even the second or so kept from before a memo starts), measured or passed on, so the web UI's meter shows nothing either. Muting also drops whatever was buffered from just before. Press again to unmute.
+
+The one exception is a slot you press. Pressing an empty slot records even with the mic muted: the Pixels show your voice while it records and go back to dim red after. It also stops anything playing, so the speaker doesn't end up in the memo.
 
 The **summary slip** lists every slot with its reminder, then the queue, then any reminders for memos that are in neither. Short notes and lists print in full. A note longer than about two lines prints a one-sentence summary, marked with a small box of three lines under its slot number: the local LLM writes it in the background once the memo has printed and the device is idle, so the slip never waits for it. Hold that slot to print the whole note.
 
@@ -159,7 +161,23 @@ With the host helper installed this sets the board's clock. Without it the app k
 
 ## Web UI
 
-`http://<board>` (port 80 forwards to the web UI on port 7000, so the board's IP alone or `http://intercom.local` is enough), or any page at all when you're on the hotspot. Top to bottom, the everyday things first:
+### Opening it
+
+The web UI runs on **port 7000**. With the host helper installed (step 3 of [Install](#install)) port 80 opens it too, so a plain address is enough:
+
+| Where you are | Type in the browser |
+|---|---|
+| on the same network as the board | `http://intercom.local`, or the board's IP alone, e.g. `http://192.168.1.50` |
+| on the board's hotspot | nothing: the phone's "sign in to network" page opens it. Or `http://10.42.0.1` |
+| without the host helper | the port as well: `http://intercom.local:7000` or `http://<board's IP>:7000` |
+
+* `intercom` is the board's name, the one you gave it when you set it up in App Lab. If you called it something else, use `http://<that name>.local`.
+* `.local` names work on Macs, iPhones, Windows 10 and later, Linux and most Android phones. Where one doesn't, use the IP: your router's list of devices has it.
+* Opening any of these sets the board's clock from your phone or computer on the way (see [Offline time](#offline-time)).
+
+### What's on it
+
+Top to bottom, the everyday things first:
 
 1. **Now**: what the device is doing (the Pixels live, in colour and in words), the mic meter, mute the mic, stop a sound, and the volume (it follows the Knob).
 2. **Slots**: laid out by module, with what's in each and when its reminder is due, plus the queue when every slot is full. Click one to open the memo under the slots: receipt preview, play on the device or in the browser, print, edit the note, list, title, summary or reminder time. Under "What it heard", fix the transcript or transcribe it again. Clear and delete sit apart at the bottom.
