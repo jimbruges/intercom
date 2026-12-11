@@ -46,7 +46,7 @@ function renderLevels(l) {
   const pct = Math.max(0, Math.min(1, l.proximity)) * 100;
   $("#meter-fill").style.width = pct + "%";
   $("#meter").classList.toggle("rec", l.state === "recording");
-  const words = { idle: "listening", armed: "closer...", recording: `recording ${l.seconds.toFixed(0)} s`, muted: "speaker busy", off: "not listening" };
+  const words = { idle: "listening", armed: "closer...", recording: `recording ${l.seconds.toFixed(0)} s`, muted: "speaker busy", off: "mic muted" };
   $("#meter-state").textContent = l.activity || words[l.state] || l.state;  // what the device is doing, as the Pixels show it
   $("#meter-db").textContent = `${l.db.toFixed(0)} dB · room ${l.floor.toFixed(0)} · trigger ${l.trigger.toFixed(0)}`;
   $("#onair").classList.toggle("on", l.state === "recording");
@@ -96,7 +96,7 @@ function render() {
   renderQueue();
   if (state.activity) $("#meter-state").textContent = state.activity;
   const lt = $("#listen-toggle");
-  lt.textContent = state.mic.listening ? "listening" : "not listening";
+  lt.textContent = state.mic.listening ? "listening" : "mic muted";
   lt.className = "chip " + (state.mic.listening ? "on" : "off");
   if (state.mic.status !== "open") $("#listen-help").textContent = `Microphone ${state.mic.status}${state.mic.error ? ": " + state.mic.error : ""}. Plug in a USB mic.`;
 

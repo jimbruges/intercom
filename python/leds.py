@@ -10,7 +10,7 @@
     tidying (the LLM)         a red-orange pulse
     printing                  a gold pulse
     playing                   EQ of what's playing, warm white (unless a memo is on its way)
-    listening paused          the first LED dim red (switched off in the web UI)
+    mic muted                 all 8 dim red (a Knob press, or switched off in the web UI)
     reminder ringing          orange flash
     knob turned               white bar: the volume, for a moment
     holding to print          a gold bar filling up over the hold (slot or Knob)
@@ -133,8 +133,8 @@ def stage(name: str, t: float) -> Frame:
 
 
 def paused(t: float) -> Frame:
-    """Listening paused (Knob hold): the first LED glows dim red."""
-    return [_scale((255, 0, 0), 0.4 + 0.1 * math.sin(t * 2))] + [OFF] * (N - 1)
+    """Mic muted (a Knob press, or switched off in the web UI): every LED dim red."""
+    return [_scale((255, 0, 0), 0.3)] * N
 
 
 # --- moments ------------------------------------------------------------------

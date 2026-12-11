@@ -838,7 +838,17 @@ _last_summary = 0.0
 
 
 def on_knob_click(knob: int) -> None:
-    """Press: nothing (turn for volume, hold for the summary)."""
+    """Press: mute the mic, or unmute it. A falling / rising blip, and while muted the
+    Pixels glow dim red. Slots still record when tapped (empty) while it's muted."""
+    settings.update_from({"auto_listen": not settings["auto_listen"]})
+    on = bool(settings["auto_listen"])
+    t = np.arange(int(0.09 * fx.SR)) / fx.SR
+    env = np.sin(np.pi * t / t[-1]) * 0.35
+    notes = (660, 990) if on else (990, 660)
+    blip = np.concatenate([np.sin(2 * np.pi * f * t) * env for f in notes]).astype(np.float32)
+    player.play(blip, "mic on blip" if on else "mic muted blip", kind="raw")
+    note_event("Knob: mic " + ("on, listening again" if on else "muted (tap an empty slot to record)"))
+    push_state()
 
 
 KNOB_LONG_S = 0.7  # the sketch's KNOB_LONG_MS
@@ -963,10 +973,11 @@ def activity() -> tuple[str, str]:
     st = pipeline_stage()  # a memo on its way: its stage runs unbroken (only a voice interrupts)
     if st:
         return st, _stage_words(st)
-    if player.busy:
-        return "playing", f"playing {(player.current or {}).get('label') or 'a sound'}"
+    label = (player.current or {}).get("label") or ""
+    if player.busy and not label.endswith("blip"):  # a blip is too short to take over the Pixels
+        return "playing", f"playing {label or 'a sound'}"
     if not settings["auto_listen"]:
-        return "paused", "not listening (switched off)"
+        return "paused", "mic muted"
     if listener.device_status != "open":
         return "idle", "no microphone"
     return "idle", "listening"
