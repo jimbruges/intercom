@@ -82,6 +82,8 @@ As in Birdbox, the printer runs from the MCU's Serial3, which is on the header's
 
 The Modulinos use the separate Qwiic connector (Wire1), so they don't clash with this.
 
+**No solid black, so no brownouts:** a thermal head draws current for every dot it heats in a row, and a row that's black from edge to edge can pull enough to brown out the board. So nothing INTERCOM prints is solid: the header bar is a 25% diagonal hatch behind haloed text, rules are 2-dot dashes (half the dots), and every image passes through a last check before it's sent that turns any run of black longer than 4 mm into a 2×2 checker. The busiest row on a slip is now about half its dots, where the old black bar heated all 384.
+
 ## Enclosure
 
 `enclosure/wall-v7/` is the current case, designed in SolidCraft (`intercom-v7.sc`, plus `intercom-v7-assembly.step` for other CAD tools). It hangs on a wall, or sits on a table on its stand. Every part is a 3MF laid flat on its print face:

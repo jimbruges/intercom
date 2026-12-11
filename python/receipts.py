@@ -56,6 +56,52 @@ def font(kind: str, size: int) -> ImageFont.ImageFont:
     return _cache[key]
 
 
+# A thermal head draws its current per heated dot, so a row that's solid black from
+# edge to edge pulls the most at once and can brown out the board. Nothing here
+# prints a long solid run: rules are dashed, bars are a 2x2 checker (an even 50% grey),
+# and limit_runs() breaks up whatever is left before it goes to the printer.
+MAX_RUN = 32  # dots (4 mm): longer horizontal runs of black get a checker inside
+
+
+def checker(img: Image.Image, box: tuple[int, int, int, int], light: bool = False) -> None:
+    """Fill a box with 2x2 blocks: a 50% checker, or with light, a 25% diagonal hatch
+    (one block in four on every row) that black text reads clearly over."""
+    x0, y0, x1, y1 = box
+    px = img.load()
+    for y in range(max(0, y0), min(img.height, y1 + 1)):
+        for x in range(max(0, x0), min(img.width, x1 + 1)):
+            if ((x // 2 + y // 2) % 4 == 0) if light else (x // 2 + y // 2) % 2 == 0:
+                px[x, y] = 0
+
+
+def limit_runs(image: Image.Image, max_run: int = MAX_RUN) -> Image.Image:
+    """The image with no horizontal run of black longer than max_run dots: inside a
+    longer run, a 2x2 checker replaces the solid (3 dots kept solid at each end, so
+    edges stay crisp). Small text and drawings are untouched."""
+    import numpy as np
+    img = image.convert("1")
+    a = ~np.array(img, dtype=bool)  # True = black
+    if not a.any():
+        return img
+    pad = np.zeros((a.shape[0], 1), bool)
+    edges = np.diff(np.concatenate([pad, a, pad], axis=1).astype(np.int8), axis=1)
+    ys, xs = np.nonzero(edges)
+    changed = False
+    yy = np.arange(a.shape[0])[:, None]
+    xx = np.arange(a.shape[1])[None, :]
+    keep = ((xx // 2 + yy // 2) % 2 == 0)  # where the checker is black
+    for y in np.unique(ys):
+        row = edges[y]
+        starts, ends = np.nonzero(row == 1)[0], np.nonzero(row == -1)[0]
+        for x0, x1 in zip(starts, ends):
+            if x1 - x0 > max_run:
+                a[y, x0 + 3:x1 - 3] = keep[y, x0 + 3:x1 - 3]
+                changed = True
+    if not changed:
+        return img
+    return Image.fromarray(~a).convert("1")
+
+
 class Canvas:
     """A tall white strip that's cropped to what was drawn."""
 
@@ -105,29 +151,31 @@ class Canvas:
         self.y += px
 
     def rule(self, thick: int = 2, dashed: bool = False) -> None:
-        if dashed:
-            for x in range(MARGIN, WIDTH - MARGIN, 12):
-                self.d.rectangle((x, self.y, x + 6, self.y + thick - 1), fill=0)
-        else:
-            self.d.rectangle((MARGIN, self.y, WIDTH - MARGIN, self.y + thick - 1), fill=0)
+        """A rule across the strip. Never solid: a full-width solid line heats every dot
+        in its rows at once. Plain is 4-on 4-off dashes (half the dots); dashed is 4-on 8-off."""
+        on, step = (4, 12) if dashed else (4, 8)
+        for x in range(MARGIN, WIDTH - MARGIN, step):
+            self.d.rectangle((x, self.y, min(x + on - 1, WIDTH - MARGIN), self.y + thick - 1), fill=0)
         self.y += thick
 
     def bar(self, left: str, right: str, f, pad: int = 6) -> None:
-        """An inverted band: white text on black."""
+        """A grey band (2x2 checker, not solid black: see MAX_RUN) with black text
+        haloed in white so it reads cleanly over the grey."""
         asc, desc = f.getmetrics()
         h = asc + desc + 2 * pad
-        self.d.rectangle((0, self.y, WIDTH - 1, self.y + h), fill=0)
-        self.d.text((MARGIN, self.y + pad), left, font=f, fill=1)
+        checker(self.img, (0, self.y, WIDTH - 1, self.y + h), light=True)
+        self.d.text((MARGIN, self.y + pad), left, font=f, fill=0, stroke_width=3, stroke_fill=1)
         if right:
-            self.d.text((WIDTH - MARGIN - self.width(right, f), self.y + pad), right, font=f, fill=1)
+            self.d.text((WIDTH - MARGIN - self.width(right, f), self.y + pad), right, font=f, fill=0,
+                        stroke_width=3, stroke_fill=1)
         self.y += h + 1
 
     def hatched_banner(self, label: str, f) -> None:
         asc, desc = f.getmetrics()
         h = asc + desc + 12
         top = self.y
-        for x in range(-h, WIDTH, 8):
-            self.d.line((x, top + h, x + h, top), fill=0, width=3)
+        for x in range(-h, WIDTH, 8):  # thin hatching: thick lines this close add up to a heavy row
+            self.d.line((x, top + h, x + h, top), fill=0, width=2)
         tw = self.width(label, f)
         x0 = (WIDTH - tw) // 2
         self.d.rectangle((x0 - 10, top + 2, x0 + tw + 10, top + h - 2), fill=1)
@@ -148,7 +196,7 @@ class Canvas:
         self.y = bottom + 6
 
     def crop(self) -> Image.Image:
-        return self.img.crop((0, 0, WIDTH, self.y + 2))
+        return limit_runs(self.img.crop((0, 0, WIDTH, self.y + 2)))
 
 
 def bell_icon(d: ImageDraw.ImageDraw, x: int, y: int, s: int = 26) -> None:
@@ -542,7 +590,7 @@ def darkness_strip(settings: dict | None = None) -> Image.Image:
     c.bar("INTERCOM", "TEST", font("cond", 20))
     c.space(8)
     c.text("Printer test. If this reads well, printing works.", font("sans", 18))
-    c.d.rectangle((MARGIN, c.y, WIDTH - MARGIN, c.y + 30), fill=0)
+    checker(c.img, (MARGIN, c.y, WIDTH - MARGIN, c.y + 30))  # grey, never solid black (see MAX_RUN)
     c.y += 36
     for x in range(MARGIN, WIDTH - MARGIN, 2):
         c.d.line((x, c.y, x, c.y + 30), fill=0)

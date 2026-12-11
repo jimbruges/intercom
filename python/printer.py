@@ -30,6 +30,8 @@ import time
 
 from PIL import Image
 
+import receipts
+
 import logging
 
 logger = logging.getLogger("intercom.printer")
@@ -173,6 +175,7 @@ RASTER_MODES = {"esc_k": raster_esc_k, "gs_v0": raster_gs_v0, "esc_star": raster
 
 
 def raster(image: Image.Image, mode: str = "gs_v0", spacing: int = 24, reverse: bool = True) -> bytes:
+    image = receipts.limit_runs(image)  # no long solid runs, whatever drew it: they brown the board out
     if mode == "esc_star":
         return raster_esc_star(image, spacing)
     if mode == "esc_k":
