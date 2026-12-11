@@ -159,7 +159,7 @@ With the host helper installed this sets the board's clock. Without it the app k
 
 ## Web UI
 
-`http://<board>:7000`, or any page at all when you're on the hotspot. Top to bottom, the everyday things first:
+`http://<board>` (port 80 forwards to the web UI on port 7000, so the board's IP alone or `http://intercom.local` is enough), or any page at all when you're on the hotspot. Top to bottom, the everyday things first:
 
 1. **Now**: what the device is doing (the Pixels live, in colour and in words), the mic meter, mute the mic, stop a sound, and the volume (it follows the Knob).
 2. **Slots**: laid out by module, with what's in each and when its reminder is due, plus the queue when every slot is full. Click one to open the memo under the slots: receipt preview, play on the device or in the browser, print, edit the note, list, title, summary or reminder time. Under "What it heard", fix the transcript or transcribe it again. Clear and delete sit apart at the bottom.

@@ -314,15 +314,35 @@ def forward_time(epoch_ms: float, tz: str) -> None:
         print(f"couldn't pass the phone's time to the app: {err}", flush=True)
 
 
+def own_names() -> set[str]:
+    """Every address and name this board answers to: its IPs on any network, and its hostname."""
+    names = {"localhost", "127.0.0.1", socket.gethostname().lower(), socket.gethostname().lower() + ".local"}
+    try:
+        out = subprocess.run(["ip", "-o", "addr", "show"], capture_output=True, text=True, timeout=3).stdout
+        for line in out.splitlines():
+            parts = line.split()
+            if "inet" in parts:
+                names.add(parts[parts.index("inet") + 1].split("/")[0])
+            elif "inet6" in parts:
+                names.add("[" + parts[parts.index("inet6") + 1].split("/")[0] + "]")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return names
+
+
 class Redirect(BaseHTTPRequestHandler):
-    """Port 80, the captive portal. Phones probe it when they join the hotspot; anything but
-    their expected answer makes them open this page, which first sends the phone's time
-    (the board has no battery-backed clock) and then opens the web UI."""
+    """Port 80. Typing the board's address (any of its IPs, or intercom.local) opens the web UI
+    on :APP_PORT. On the hotspot it's also the captive portal: phones probe it when they join;
+    anything but their expected answer makes them open this page. Either way the page first
+    sends the phone's time (the board has no battery-backed clock), then opens the web UI."""
 
     def _send(self, body: bool) -> None:
         ap_ip = env().get("AP_IP", AP_IP)
-        host = (self.headers.get("Host") or "").split(":")[0]
-        if host != ap_ip:
+        raw = self.headers.get("Host") or ""
+        host = raw.lower().rsplit(":", 1)[0] if not raw.endswith("]") else raw.lower()
+        if host != ap_ip and host in own_names():
+            ap_ip = host  # someone typed the board's address on another network: open the web UI there
+        elif host != ap_ip:
             # A phone's connectivity check (connectivitycheck.gstatic.com, captive.apple.com, ...):
             # redirect to the board's own address. Answering here instead makes Android open
             # the probe's own URL, and www.google.com is HTTPS-only in its browser, so it fails.
