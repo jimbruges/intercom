@@ -157,15 +157,16 @@ With the host helper installed this sets the board's clock. Without it the app k
 
 ## Web UI
 
-`http://<board>:7000`, or any page at all when you're on the hotspot:
+`http://<board>:7000`, or any page at all when you're on the hotspot. Top to bottom, the everyday things first:
 
-* live mic meter with the trigger level
-* the slots, laid out by module, with what's in each and when its reminder is due
-* each memo: receipt preview, play on the device, play or download in the browser (clean or with the effect), edit the note, list, title, summary or reminder time, fix the transcript and redo the note
-* **Try a phrase**
-* the archive (every recording, including replaced ones) and a zip of everything
-* every setting: trigger sensitivity, pause length, effect and chime, volume, LLM on/off, auto-print, reminder bell repeats, quiet hours, printer darkness/speed/stretch, …
-* system: mic, speaker, printer, models, modules, clock, Wi-Fi, and an activity log
+1. **Now**: what the device is doing (the Pixels live, in colour and in words), the mic meter, mute the mic, stop a sound, and the volume (it follows the Knob).
+2. **Slots**: laid out by module, with what's in each and when its reminder is due, plus the queue when every slot is full. Click one to open the memo under the slots: receipt preview, play on the device or in the browser, print, edit the note, list, title, summary or reminder time. Under "What it heard", fix the transcript or transcribe it again. Clear and delete sit apart at the bottom.
+3. **Archive**: the 8 newest recordings (show all for the rest), including replaced and cleared ones, put one back in a slot, add a recording from your phone, or download everything as a zip.
+4. **Settings**, in groups: Sound, Listening, Printing, Reminders, Slots, Notes, Device. Each shows its everyday settings, with the fine tuning folded under "More". The tests sit with their group (chime and effect under Sound, test print and summary under Printing, bell under Reminders).
+5. **Try a phrase** (folded): what the device would make of any sentence, receipt preview included.
+6. **System**: mic, speaker, printer, models, modules, clock, Wi-Fi, and an activity log.
+
+**Play each new memo back** (Settings → Sound, off by default) plays every memo straight after the saved chime, while its receipt prints. It plays the recording with the ums and long pauses cut, if that's on. To do it for just one memo, say "announce it" in that memo.
 
 ## Layout
 

@@ -183,3 +183,25 @@ details.group > summary { cursor: pointer; font: 700 14px var(--cond); text-tran
 /* the Modulino Pixels, mirrored live */
 .pixels { display: flex; gap: 6px; margin-top: 8px; }
 .pixels i { flex: 1; height: 10px; border-radius: 5px; background: var(--slot-empty); border: 1px solid var(--line); transition: background .08s; }
+
+/* the everyday volume, under the meter */
+.volume { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 13px; color: var(--ink-2); }
+.volume span { font: 700 12px var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+.volume input { flex: 1; max-width: 420px; }
+.volume output { min-width: 3.2em; font-size: 12px; }
+
+/* memo detail: the destructive buttons sit apart */
+.danger-row { border-top: 1px dotted var(--line); padding-top: 10px; margin-top: 14px; }
+
+/* a panel that starts folded */
+details.panel.fold > summary { list-style: none; cursor: pointer; margin-bottom: 0; }
+details.panel.fold > summary::-webkit-details-marker { display: none; }
+details.panel.fold > summary h2::after { content: " +"; color: var(--ink-2); }
+details.panel.fold[open] > summary { margin-bottom: 8px; }
+details.panel.fold[open] > summary h2::after { content: " \2212"; }
+
+/* settings: everyday ones first, the rest folded under More; the group's tests at the end */
+details.group > .more { margin: 6px 0 0; }
+details.group > .more > summary { cursor: pointer; font-size: 13px; color: var(--ink-2); padding: 6px 0; }
+details.group .tests { margin-top: 10px; }
+details.group .tests .help { margin: 0; }

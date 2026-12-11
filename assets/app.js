@@ -95,6 +95,11 @@ function render() {
   }
   renderQueue();
   if (state.activity) $("#meter-state").textContent = state.activity;
+  const vol = $("#volume");
+  if (document.activeElement !== vol && Date.now() - volumeTouched > 1500) {  // not while you're dragging it
+    vol.value = state.volume;
+    $("#volume-out").textContent = state.volume + "%";
+  }
   const lt = $("#listen-toggle");
   lt.textContent = state.mic.listening ? "listening" : "mic muted";
   lt.className = "chip " + (state.mic.listening ? "on" : "off");
@@ -157,6 +162,7 @@ async function openMemo(id) {
   $("#d-note-summary").value = n.summary || "";
   $("#d-alarm").value = m.alarm && ["pending", "ringing"].includes(m.alarm.state) ? m.alarm.at.slice(0, 16) : "";
   $("#d-transcript").value = m.transcript || "";
+  $("#d-clear").hidden = m.slot == null;
   updateAudio(m);
   fillDetailStatus(m);
   d.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -250,12 +256,18 @@ async function tryIt() {
 $("#try-go").onclick = tryIt;
 
 // --- archive ----------------------------------------------------------------
+const ARCHIVE_SHOWN = 8;
+let archiveAll = false;
+$("#arch-more").onclick = () => { archiveAll = !archiveAll; loadArchive(); };
 async function loadArchive() {
   const { memos } = await api("GET", "/api/memos");
   const box = $("#archive");
   box.innerHTML = memos.length ? "" : `<p class="help">No memos yet.</p>`;
   const n = state ? state.slots.length : 6;
-  for (const m of memos.slice(0, 200)) {
+  const more = $("#arch-more");
+  more.hidden = memos.length <= ARCHIVE_SHOWN;
+  more.textContent = archiveAll ? "show fewer" : `show all ${memos.length}`;
+  for (const m of memos.slice(0, archiveAll ? 500 : ARCHIVE_SHOWN)) {
     const row = document.createElement("div");
     row.className = "arch";
     const opts = Array.from({ length: n }, (_, i) => `<option value="${i}">slot ${i + 1}</option>`).join("");
@@ -287,17 +299,55 @@ $("#upload").onchange = async (e) => {
 };
 
 // --- settings ---------------------------------------------------------------
+const ON_TOP = new Set(["volume", "auto_listen"]);  // on the Now panel instead
+const GROUP_HELP = {
+  Sound: "What plays, and how it sounds.",
+  Listening: "When the mic starts and ends a memo.",
+  Printing: "Receipts and the printer.",
+  Reminders: "The bell when a reminder is due.",
+  Slots: "The Buttons and Pixels.",
+  Notes: "How a recording becomes a note.",
+  Device: "",
+};
+const GROUP_TESTS = {
+  Sound: [["chime", "Play the chime"], ["fx", "Hear the effect"]],
+  Printing: [["print", "Print a test"], ["agenda", "Print the summary"], ["status", "Ask the printer"]],
+  Reminders: [["bell", "Ring the bell"]],
+};
 async function loadSettings() {
   settings = await api("GET", "/api/settings");
   const box = $("#settings");
+  const wasOpen = new Set($$("details.group[open]", box).map((d) => d.dataset.group));
   box.innerHTML = "";
   const groups = {};
-  for (const s of settings.schema) (groups[s.group] ||= []).push(s);
+  for (const s of settings.schema) if (!ON_TOP.has(s.key)) (groups[s.group] ||= []).push(s);
   for (const [g, list] of Object.entries(groups)) {
     const det = document.createElement("details");
     det.className = "group";
-    det.innerHTML = `<summary>${esc(g)}</summary>`;
-    for (const s of list) det.appendChild(settingRow(s, settings.values[s.key]));
+    det.dataset.group = g;
+    det.open = wasOpen.has(g);
+    det.innerHTML = `<summary>${esc(g)}</summary>${GROUP_HELP[g] ? `<p class="help">${esc(GROUP_HELP[g])}</p>` : ""}`;
+    for (const s of list.filter((s) => !s.advanced)) det.appendChild(settingRow(s, settings.values[s.key]));
+    const adv = list.filter((s) => s.advanced);
+    if (adv.length) {
+      const more = document.createElement("details");
+      more.className = "more";
+      more.innerHTML = `<summary>More ${esc(g.toLowerCase())} settings (${adv.length})</summary>`;
+      for (const s of adv) more.appendChild(settingRow(s, settings.values[s.key]));
+      det.appendChild(more);
+    }
+    if (GROUP_TESTS[g]) {
+      const row = document.createElement("div");
+      row.className = "row wrap tests";
+      for (const [what, label] of GROUP_TESTS[g]) {
+        const b = document.createElement("button");
+        b.className = "btn ghost";
+        b.textContent = label;
+        b.onclick = () => api("POST", "/api/test", { what }).catch((e) => banner(e.message, true));
+        row.appendChild(b);
+      }
+      det.appendChild(row);
+    }
     box.appendChild(det);
   }
 }
@@ -356,11 +406,16 @@ function renderSys() {
 function renderEvents() {
   $("#events").innerHTML = state.events.map((e) => `<li class="${esc(e.kind)}">${esc(e.t)} ${esc(e.text)}</li>`).join("");
 }
-$$("[data-test]").forEach((b) => (b.onclick = () => api("POST", "/api/test", { what: b.dataset.test }).catch((e) => banner(e.message, true))));
 $$("[data-mod]").forEach((b) => (b.onclick = () => {
   if (b.dataset.mod === "reset_addresses" && !confirm("Send every module back to its factory address? You'll replug them one at a time, in slot order.")) return;
   api("POST", "/api/modules", { action: b.dataset.mod });
 }));
+let volumeTouched = 0;
+$("#volume").addEventListener("input", (e) => {
+  volumeTouched = Date.now();
+  $("#volume-out").textContent = e.target.value + "%";
+  save("volume", Number(e.target.value));
+});
 $("#listen-toggle").onclick = () => api("POST", "/api/settings", { auto_listen: !state.mic.listening });
 $("#stop-btn").onclick = () => api("POST", "/api/stop");
 
