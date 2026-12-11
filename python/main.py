@@ -382,6 +382,7 @@ def claim_early(memo_id: str, audio: np.ndarray) -> None:
 
 
 def finish_memo(memo: dict, reprint: bool) -> None:
+    again = memo.get("intent") is not None  # this memo was made sense of before (transcribed again)
     created = datetime.fromisoformat(memo["created"])
     said = parse.apply_corrections(memo["transcript"])  # without what you took back ("cancel that")
     intent = parse.parse(said, created, int(settings["later_minutes"]))
@@ -392,8 +393,7 @@ def finish_memo(memo: dict, reprint: bool) -> None:
     push_state()
     memo["note"] = tidier.tidy(said, intent, settings)
     if intent.reminder:
-        memo["alarm"] = {"state": "pending", "at": intent.reminder.at, "rings": 0}
-        note_event(f"Memo #{memo['number']}: {intent.reminder.kind} set for {receipts.describe(datetime.fromisoformat(intent.reminder.at), clock.now())}", "alarm")
+        arm_reminder(memo, intent.reminder, again=again)
     memo["status"] = "ready"
     store.save(memo)
     try:
@@ -405,6 +405,36 @@ def finish_memo(memo: dict, reprint: bool) -> None:
         push_state()
     if intent.announce or settings["announce_new"]:
         play_memo(memo)
+
+
+def arm_reminder(memo: dict, reminder, again: bool) -> None:
+    """Set the memo's reminder. `again`: the memo was transcribed or edited again, so the
+    reminder it already had stands: rung, missed or cancelled, it doesn't ring a second time.
+    A time that's already past never rings, and nor does a memo in the archive (no slot to
+    flash or press): put it back in a slot to set it again."""
+    old = memo.get("alarm") or {}
+    at = reminder.at
+    when = receipts.describe(datetime.fromisoformat(at), clock.now())
+    if again and old.get("at") == at and old.get("state") not in (None, "none"):
+        return
+    queued = memo["id"] in store.queue
+    if again and memo.get("slot") is None and not queued:
+        memo["alarm"] = {"state": "cancelled", "at": at, "rings": 0}
+        note_event(f"Memo #{memo['number']}: {reminder.kind} for {when} not set: it's in the archive")
+        return
+    if again and datetime.fromisoformat(at) <= clock.now():
+        memo["alarm"] = {"state": "missed", "at": at, "rings": 0}
+        note_event(f"Memo #{memo['number']}: {reminder.kind} for {when} not set: that's already past")
+        return
+    memo["alarm"] = {"state": "pending", "at": at, "rings": 0}
+    note_event(f"Memo #{memo['number']}: {reminder.kind} set for {when}", "alarm")
+
+
+def where(memo: dict) -> str:
+    """'slot 3', 'in the queue' or 'in the archive': for the activity log."""
+    if memo.get("slot") is not None:
+        return f"slot {memo['slot'] + 1}"
+    return "in the queue" if memo["id"] in store.queue else "in the archive"
 
 
 def make_tidy_audio(memo: dict, audio: np.ndarray | None = None) -> None:
@@ -800,7 +830,7 @@ def check_alarms() -> None:
                 continue
             memo["alarm"] = {**al, "state": "ringing", "rings": 0, "last_ring": 0}
             store.save(memo)
-            note_event(f"Reminder: memo #{memo['number']} (slot {(memo.get('slot') or 0) + 1})", "alarm")
+            note_event(f"Reminder: memo #{memo['number']} ({where(memo)})", "alarm")
             if settings["print_on_alarm"]:
                 print_memo(memo, alarm_due=True)
             al = memo["alarm"]
@@ -1028,7 +1058,9 @@ def activity() -> tuple[str, str]:
     hp = hold_progress()
     if hp is not None:
         return "hold", "printing" if hp >= 1 else "hold to print"
-    ringing = [m for m in (store.in_slot(s) for s in range(slot_count())) if m and (m.get("alarm") or {}).get("state") == "ringing"]
+    # a queued memo's reminder has no slot to flash: the Pixels flash for it all the same
+    ringing = [m for m in [store.in_slot(s) for s in range(slot_count())] + store.queued()
+               if m and (m.get("alarm") or {}).get("state") == "ringing"]
     if ringing:
         return "ringing", f"reminder ringing: memo #{ringing[0]['number']}"
     rec = listener.rec
