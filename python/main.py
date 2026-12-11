@@ -610,20 +610,29 @@ def hold_progress() -> float | None:
 
 
 def on_pad_down(pad: int) -> None:
-    if recording_slot is None:  # holding a slot prints it (an empty one prints the summary)
+    """An empty slot records as soon as it's pressed: let go quickly and it carries on
+    until you pause (or tap it), keep holding and letting go ends the memo (push to talk).
+    A slot with a memo in it: holding it prints it, with the bar on the Pixels."""
+    empty = recording_slot is None and store.in_slot(int(pad)) is None
+    if recording_slot is None and not empty:
         hold_start(settings["hold_ms"] / 1000)
     with press_lock:
         p = press.setdefault(int(pad), {"count": 0, "deadline": 0.0, "held": False})
         p["held"] = False
+        p["records"] = empty
+    if empty:
+        gesture(int(pad), "press")
 
 
 def on_pad_hold(pad: int) -> None:
-    hold_fired()
     with press_lock:
         p = press.setdefault(int(pad), {"count": 0, "deadline": 0.0, "held": False})
         p["held"] = True
         p["count"] = 0
         p["deadline"] = 0
+        if p.get("records"):  # push to talk: the release ends it
+            return
+    hold_fired()
     gesture(int(pad), "hold")
 
 
@@ -632,14 +641,20 @@ def on_pad_up(pad: int, ms: int) -> None:
     fire = None
     with press_lock:
         p = press.setdefault(int(pad), {"count": 0, "deadline": 0.0, "held": False})
-        if p["held"]:
+        if p.get("records"):  # this press started a recording
+            p["records"] = False
+            held, p["held"] = p["held"] or ms >= settings["hold_ms"], False
+            fire = "release" if held else None  # held down while talking: letting go ends the memo
+            # a quick one isn't a tap either: it records until you pause, or tap it again
+        elif p["held"]:
             p["held"] = False
             return
-        p["count"] += 1
-        p["deadline"] = time.monotonic() + settings["multi_press_ms"] / 1000
-        if p["count"] >= 3:
-            p["count"], p["deadline"] = 0, 0
-            fire = "triple"
+        else:
+            p["count"] += 1
+            p["deadline"] = time.monotonic() + settings["multi_press_ms"] / 1000
+            if p["count"] >= 3:
+                p["count"], p["deadline"] = 0, 0
+                fire = "triple"
     if fire:
         gesture(int(pad), fire)
 
@@ -688,6 +703,15 @@ def _gesture(slot: int, g: str) -> None:
     if recording_slot == QUEUE and g in ("tap", "hold"):
         listener.finish_now()  # recording into the queue: no slot flashes, so any slot ends it
         return
+    if g == "press":  # an empty slot pressed down: start recording now
+        if recording_slot is None and store.in_slot(slot) is None:
+            if not listener.record_now(slot):
+                note_event(f"Slot {slot + 1}: can't record, no microphone ({listener.last_error or listener.device_status})", "error")
+        return
+    if g == "release":  # let go after holding it down while talking
+        if slot == recording_slot:
+            listener.finish_now()
+        return
     if slot == recording_slot:
         if g == "triple":
             listener.cancel()
@@ -696,12 +720,10 @@ def _gesture(slot: int, g: str) -> None:
         return
     memo = store.in_slot(slot)
     if memo is None:
-        if g == "tap" and recording_slot is None:
+        if g == "tap" and recording_slot is None:  # the web UI's tap (the device starts on press)
             if not listener.record_now(slot):
                 note_event(f"Slot {slot + 1}: can't record, no microphone ({listener.last_error or listener.device_status})", "error")
-        elif g == "hold":
-            print_agenda()
-        return
+        return  # holding an empty slot doesn't print anything (the Knob prints the summary)
     if player.playing_slot == slot and g == "tap":
         player.stop()
         return
@@ -852,7 +874,7 @@ def toggle_mic() -> None:
     notes = (660, 990) if on else (990, 660)
     blip = np.concatenate([np.sin(2 * np.pi * f * t) * env for f in notes]).astype(np.float32)
     player.play(blip, "mic on blip" if on else "mic muted blip", kind="raw")
-    note_event("Knob: mic " + ("on, listening again" if on else "muted (tap an empty slot to record)"))
+    note_event("Knob: mic " + ("on, listening again" if on else "muted (press an empty slot to record)"))
     push_state()
 
 

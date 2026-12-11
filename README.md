@@ -17,8 +17,8 @@ The memo stays in its slot:
 | **hold** | print it again |
 | **3 taps** | clear the slot (the recording stays in the archive) |
 | **2 taps** | play it back clean, without the effect |
-| tap an **empty** slot | record into that slot now (tap it again to finish) |
-| hold an **empty** slot | print the summary slip (as holding the Knob does) |
+| press an **empty** slot | record into that slot now: it starts as you press. Let go straight away and it records until you pause (or tap it again) |
+| hold an **empty** slot while you talk | push to talk: letting go ends the memo |
 
 The **summary slip** lists every slot with its reminder, then the queue, then any reminders for memos that are in neither. Short notes and lists print in full. A note longer than about two lines prints a one-sentence summary, marked with a small box of three lines under its slot number: the local LLM writes it in the background once the memo has printed and the device is idle, so the slip never waits for it. Hold that slot to print the whole note.
 
@@ -66,7 +66,7 @@ The web UI's **Try a phrase** box shows what the device makes of any sentence, r
 The Qwiic chain has room for about 6 modules. Every Buttons module gives 3 slots, so the question is what's worth a Buttons' place:
 
 * **Pixels: yes.** They stay dark until someone speaks close to the mic, then show a level meter of the voice, green to amber to red like a mixing desk: dimmer while it's only listening, full brightness once it records. As soon as you pause, or the memo ends, the meter gives way to the pulse of what happens next. Each stage of the memo gets its own colour, as one pulse running steadily along the strip until the receipt is out: deep red while the speech model loads, amber while it transcribes, red-orange while the LLM tidies the note, and gold while it prints. Only a new recording interrupts it. Playback shows a warm-white EQ of what's playing, and a due reminder flashes orange. The web UI shows the same 8 lights live under the mic meter, and says in words what the device is doing (recording, transcribing memo #22, tidying it with the LLM, printing, playing).
-* **Knob: nice to have.** Turn it for volume: the Pixels turn into a white level bar, it blips at the new volume once you stop, and it changes a memo that's already playing. Press it to mute the mic (a falling blip, and the Pixels glow dim red until you press it again; tapping an empty slot still records). Hold it for 1.2 s to print the summary slip (holding an empty slot does the same): a gold bar fills the Pixels over the second half of the hold, and letting go while it's showing cancels, without muting. A second Knob sets the effect amount.
+* **Knob: nice to have.** Turn it for volume: the Pixels turn into a white level bar, it blips at the new volume once you stop, and it changes a memo that's already playing. Press it to mute the mic (a falling blip, and the Pixels glow dim red until you press it again; tapping an empty slot still records). Hold it for 1.2 s to print the summary slip: a gold bar fills the Pixels over the second half of the hold, and letting go while it's showing cancels, without muting. A second Knob sets the effect amount.
 * **Matrix: no.** The UNO Q's own LED matrix already shows the meter and the recording dot.
 
 Recommended: **4 Buttons (12 slots) + Pixels + Knob**, or 5 Buttons + Pixels.
