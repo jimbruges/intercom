@@ -37,7 +37,7 @@ SPEC: dict[str, tuple] = {
     "fx": (str, "intercom", "Playback", "Voice effect", "", {"choices": fx.PRESETS}),
     "fx_amount": (int, 70, "Playback", "Effect amount", "", {"min": 0, "max": 100, "step": 5}),
     "chime": (str, "school", "Playback", "Chime before a memo", "", {"choices": fx.CHIMES}),
-    "speaker_hw_volume": (int, 55, "Playback", "Speaker hardware volume (%)", "The USB speaker's own volume while something plays (capped at 85%: the top of its range distorts). The rest of the time it's held at 0, so an idle speaker stays as quiet as it can. Use Volume above for everyday changes.", {"min": 0, "max": 85, "step": 5}),
+    "speaker_hw_max": (int, 85, "Playback", "Speaker hardware volume (%)", "The USB speaker's own volume while something plays: Volume = 100% is this loud, and the Knob turns it down from there in software. 85% is as high as this speaker goes before it distorts. The rest of the time it's held at 0, so an idle speaker stays as quiet as it can.", {"min": 0, "max": 85, "step": 5}),
     "volume": (int, 100, "Playback", "Volume", "Also on a Modulino Knob, if fitted.", {"min": 0, "max": 100, "step": 1}),
     "speaker_device": (str, "usb:1", "Playback", "Speaker", "usb:1 = first USB speaker, jack:1 = the Media Carrier.", {}),
     "speaker_rate": (int, 48000, "Playback", "Speaker sample rate", "", {"choices": {48000: "48 kHz", 44100: "44.1 kHz", 16000: "16 kHz"}}),

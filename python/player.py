@@ -75,10 +75,14 @@ def resample(x: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
     return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
 
 
+VOLUME_DB_PER_STEP = 0.55  # 100% = the speaker at its own top (HW_VOLUME_CAP); 85% is about the old 100%
+
+
 def volume_gain(volume: int) -> float:
-    """0-100 to a gain on a loudness curve (-40 dB .. 0 dB)."""
+    """0-100 to a gain on a loudness curve (-54 dB .. 0 dB), on top of the speaker's own
+    volume, which is at its top whenever something plays."""
     v = max(0, min(100, int(volume)))
-    return 0.0 if v == 0 else 10 ** ((v - 100) * 0.4 / 20)
+    return 0.0 if v == 0 else 10 ** ((v - 100) * VOLUME_DB_PER_STEP / 20)
 
 
 class Player:
@@ -255,7 +259,7 @@ class Player:
         step = int(rate * CHUNK_S)
         if self.listener is not None:
             self.listener.mute_for(len(pcm) / rate + 2)
-        self._hw_level(min(HW_VOLUME_CAP, int(self.s.get("speaker_hw_volume", 55))))
+        self._hw_level(min(HW_VOLUME_CAP, int(self.s.get("speaker_hw_max", HW_VOLUME_CAP))))
         log.info("playing %s (%.1f s)", job["label"], len(pcm) / rate)
         # a little silence first: some USB speakers wake up with a click and eat the start
         lead = np.zeros(int(rate * 0.15), np.float32)
