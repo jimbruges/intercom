@@ -29,6 +29,23 @@ import numpy as np
 SR = 16000
 
 
+def durable_replace(tmp: Path, path: Path) -> None:
+    """Swap a finished temporary file in, on the card for real. Without the fsyncs a file
+    saved just before a power cut or reboot can come back empty (ext4 holds new files in
+    memory for a few seconds): memo #29 did, and its slot stopped answering."""
+    with open(tmp, "rb+") as f:
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    try:
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def write_wav(path: Path, audio: np.ndarray, sr: int = SR) -> None:
     pcm = np.clip(audio, -1, 1)
     pcm = (pcm * 32767).astype("<i2") if pcm.dtype != np.int16 else pcm.astype("<i2")
@@ -38,7 +55,11 @@ def write_wav(path: Path, audio: np.ndarray, sr: int = SR) -> None:
         w.setsampwidth(2)
         w.setframerate(sr)
         w.writeframes(pcm.tobytes())
-    os.replace(tmp, path)
+    durable_replace(tmp, path)
+
+
+class DamagedAudio(Exception):
+    """A memo's recording that can't be read (an empty or cut-off file)."""
 
 
 def read_wav(path: Path) -> tuple[np.ndarray, int]:
@@ -103,7 +124,7 @@ class Store:
         tmp = self.index_path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"slots": {str(k): v for k, v in self.slots.items()}, "queue": self.queue,
                                   "next_number": self.next_number}))
-        os.replace(tmp, self.index_path)
+        durable_replace(tmp, self.index_path)
 
     def save(self, memo: dict) -> None:
         with self.lock:
@@ -112,7 +133,7 @@ class Store:
             p = self.memos_dir / f"{memo['id']}.json"
             tmp = p.with_suffix(".tmp")
             tmp.write_text(json.dumps(memo, indent=1))
-            os.replace(tmp, p)
+            durable_replace(tmp, p)
 
     # -- queries ------------------------------------------------------------
 
@@ -142,7 +163,12 @@ class Store:
             p = self.tidy_path(memo_id)
         if not p.exists():
             return None
-        x, sr = read_wav(p)
+        try:
+            x, sr = read_wav(p)
+        except (EOFError, wave.Error, ValueError) as err:
+            if p != self.audio_path(memo_id):  # a damaged playback copy: the recording itself may be fine
+                return self.audio(memo_id)
+            raise DamagedAudio(f"the recording of {memo_id} is damaged ({type(err).__name__}, {p.stat().st_size} bytes)") from err
         if sr != SR:
             n = int(len(x) * SR / sr)
             x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)

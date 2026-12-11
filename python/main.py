@@ -51,7 +51,7 @@ from listener import Levels, Listener
 from player import Player
 from printer import Printer
 from settings import Settings
-from store import Store, wav_bytes
+from store import DamagedAudio, Store, wav_bytes
 from tidy import Tidier
 from transcriber import Transcriber
 
@@ -464,8 +464,16 @@ def worker() -> None:
 # ---------------------------------------------------------------------------
 
 def play_memo(memo: dict, clean: bool = False) -> None:
-    audio = store.audio(memo["id"], tidy=bool(settings["tidy_audio"]))
-    if audio is None:
+    try:
+        audio = store.audio(memo["id"], tidy=bool(settings["tidy_audio"]))
+    except DamagedAudio:
+        audio = None
+    if audio is None:  # say so rather than do nothing: the press still gets an answer
+        note_event(f"Memo #{memo['number']}: its recording is missing or damaged, so it can't play. "
+                   "Hold the slot to print it, or triple-press to clear it.", "error")
+        t = np.arange(int(0.12 * fx.SR)) / fx.SR
+        buzz = (np.sign(np.sin(2 * np.pi * 180 * t)) * 0.12 * np.sin(np.pi * t / t[-1])).astype(np.float32)
+        player.play(np.concatenate([buzz, np.zeros(int(0.08 * fx.SR), np.float32), buzz]), "error blip", kind="raw")
         return
     memo["played"] = memo.get("played", 0) + 1
     store.save(memo)

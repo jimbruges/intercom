@@ -122,6 +122,9 @@ class Transcriber:
         if sample_rate != SAMPLE_RATE:
             n = int(len(x) * SAMPLE_RATE / sample_rate)
             x = np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
+        # Whisper invents a word when the audio stops abruptly ("...to speak. week."): give it
+        # half a second of the recording's own room tone to end on (digital silence is worse)
+        x = np.concatenate([x, room_tone(x, int(0.5 * SAMPLE_RATE))])
         with self._lock:
             started = time.monotonic()
             # No temperature fallback, and no more text than the audio could hold (per 30 s window):
@@ -138,15 +141,20 @@ class Transcriber:
                 vad_parameters={"min_silence_duration_ms": 700},
                 condition_on_previous_text=False,
                 initial_prompt=initial_prompt if initial_prompt is not None else (self.initial_prompt or None),
-                word_timestamps=word_timestamps,
+                word_timestamps=True,  # for each word's confidence, below (and its timing, if asked)
             )
-            parts, words = [], []
+            parts, ws = [], []
             for s in segments:
                 parts.append(s.text.strip())
-                for w in (s.words or []) if word_timestamps else []:
-                    words.append((round(w.start, 3), round(w.end, 3), w.word.strip()))
+                ws.extend(s.words or [])
             self.last_seconds = time.monotonic() - started
         text = " ".join(p for p in parts if p).strip()
+        if invented_last_word(ws):
+            last = ws.pop().word.strip()
+            cut = text.rfind(last)
+            if cut >= 0:
+                text = text[:cut].rstrip()
+        words = [(round(w.start, 3), round(w.end, 3), w.word.strip()) for w in ws] if word_timestamps else []
         return text, {
             "language": getattr(info, "language", self.language),
             "audio_seconds": round(len(x) / SAMPLE_RATE, 1),
@@ -154,3 +162,23 @@ class Transcriber:
             "model": self.model_name,
             **({"words": words} if word_timestamps else {}),
         }
+
+
+def room_tone(x: np.ndarray, n: int) -> np.ndarray:
+    """`n` samples of the recording's quietest tenth of a second, repeated."""
+    step = SAMPLE_RATE // 10
+    if len(x) < 2 * step:
+        return np.zeros(n, np.float32)
+    quiet = min((x[i:i + step] for i in range(0, len(x) - step, step)), key=lambda b: float(np.mean(b ** 2)))
+    return np.tile(quiet, n // step + 1)[:n].astype(np.float32)
+
+
+def invented_last_word(words: list) -> bool:
+    """A last word Whisper made up as the audio ended: a one-word sentence of its own
+    ("...press to speak. week.", "...if I'm muted? to."), very short, and one Whisper itself
+    doubts. Measured on the board: made-up ones scored 0.05-0.18, real last words 0.72 and up."""
+    if len(words) < 2:
+        return False
+    last, before = words[-1], words[-2]
+    alone = before.word.strip()[-1:] in ".?!"
+    return alone and last.probability < 0.3 and last.end - last.start <= 0.25
