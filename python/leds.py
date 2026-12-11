@@ -134,7 +134,7 @@ def stage(name: str, t: float) -> Frame:
 
 def paused(t: float) -> Frame:
     """Mic muted (a Knob press, or switched off in the web UI): every LED dim red."""
-    return [_scale((255, 0, 0), 0.3)] * N
+    return [_scale((255, 0, 0), 0.12)] * N  # just enough to see in a dim room
 
 
 # --- moments ------------------------------------------------------------------

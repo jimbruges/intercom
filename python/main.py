@@ -570,8 +570,8 @@ press_lock = threading.Lock()
 
 
 # a press that will print if it's held: the Pixels fill a bar over the hold
+# only over the second half of the hold, so a press (or a slow tap) never shows one
 holding: dict = {}  # {"since": monotonic, "secs": hold length, "fired": monotonic or 0}
-HOLD_SHOW_AFTER_S = 0.15  # a tap is shorter: no bar for those
 HOLD_DONE_SHOW_S = 0.4    # the full bar stays this long once the hold fires
 
 
@@ -600,13 +600,13 @@ def hold_progress() -> float | None:
             holding.clear()
             return None
         return 1.0
-    held = now - holding["since"]
-    if held < HOLD_SHOW_AFTER_S:
+    held, half = now - holding["since"], holding["secs"] / 2
+    if held < half:
         return None
     if held > holding["secs"] + 2:  # the release never came (a lost event): drop it
         holding.clear()
         return None
-    return min(1.0, (held - HOLD_SHOW_AFTER_S) / max(0.05, holding["secs"] - HOLD_SHOW_AFTER_S))
+    return min(1.0, (held - half) / half)
 
 
 def on_pad_down(pad: int) -> None:
@@ -834,12 +834,17 @@ def volume_ticker() -> None:
                         "volume blip", kind="raw")
 
 
-_last_summary = 0.0
 
 
-def on_knob_click(knob: int) -> None:
-    """Press: mute the mic, or unmute it. A falling / rising blip, and while muted the
-    Pixels glow dim red. Slots still record when tapped (empty) while it's muted."""
+# The Knob's press and hold are timed here, from knob_down / knob_up: a press is a mute,
+# a hold prints the summary, and letting go once the bar is showing does neither.
+KNOB_LONG_S = 1.2   # hold this long to print; the bar fills over the second half
+knob_press: dict = {}  # {"since": monotonic, "fired": bool} while the Knob is down
+
+
+def toggle_mic() -> None:
+    """Mute the mic, or unmute it. A falling / rising blip, and while muted the Pixels
+    glow dim red. Slots still record when tapped (empty) while it's muted."""
     settings.update_from({"auto_listen": not settings["auto_listen"]})
     on = bool(settings["auto_listen"])
     t = np.arange(int(0.09 * fx.SR)) / fx.SR
@@ -851,26 +856,43 @@ def on_knob_click(knob: int) -> None:
     push_state()
 
 
-KNOB_LONG_S = 0.7  # the sketch's KNOB_LONG_MS
-
-
 def on_knob_down(knob: int) -> None:
+    knob_press.clear()
+    knob_press.update(since=time.monotonic(), fired=False)
     hold_start(KNOB_LONG_S)
 
 
 def on_knob_up(knob: int) -> None:
+    p = dict(knob_press)
+    knob_press.clear()
     hold_end()
+    if not p or p["fired"]:
+        return
+    if time.monotonic() - p["since"] < KNOB_LONG_S / 2:  # let go before the bar showed: a press
+        toggle_mic()
+    # let go while the bar was filling: changed your mind, nothing happens
+
+
+def knob_tick() -> None:
+    """Called every loop: a Knob held long enough prints the summary, once per hold."""
+    if not knob_press or knob_press["fired"]:
+        return
+    held = time.monotonic() - knob_press["since"]
+    if held > 30:  # the release never came (a lost event)
+        knob_press.clear()
+    elif held >= KNOB_LONG_S:
+        knob_press["fired"] = True
+        hold_fired()
+        note_event("Knob: printing the summary")
+        print_agenda()
+
+
+def on_knob_click(knob: int) -> None:
+    """The sketch's own press event (on release, under 0.7 s): timed here instead."""
 
 
 def on_knob_long(knob: int) -> None:
-    """Hold: print the summary (reminders coming up, every slot, the queue)."""
-    global _last_summary
-    hold_fired()
-    if time.monotonic() - _last_summary < 4:  # holding twice in a row doesn't print it twice
-        return
-    _last_summary = time.monotonic()
-    note_event("Knob: printing the summary")
-    print_agenda()
+    """The sketch's own 0.7 s hold: timed here instead (KNOB_LONG_S)."""
 
 
 def logged(fn):
@@ -1104,6 +1126,8 @@ def loop() -> None:
             _last_frame = mf
         except Exception:  # noqa: BLE001
             pass
+
+    knob_tick()
 
     if now - _last_topology_poll > 5.0:
         _last_topology_poll = now
