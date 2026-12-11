@@ -28,7 +28,9 @@ The **summary slip** lists every slot with its reminder, then the queue, then an
 
 Holding a slot or the Knob fills a gold bar along the Pixels, so you can see the print coming; let go before it's full and nothing prints.
 
-**Slot order** (Settings → Slots) is **oldest first** by default: memos sit in the order you made them, the oldest in slot 1 and the newest last. Clear a slot and every memo after it moves along one slot, and a new memo goes after the last. Choose **Each memo stays in its slot** to keep memos where they were recorded instead; a new one then fills the first empty slot.
+**Slot names** follow the labels on the hardware: the module's number, then the letter printed beside the button. The first module's buttons are slots **1A, 1B, 1C**, the second's **2A, 2B, 2C**, and so on up to **4C**. Modules are numbered in the order they were plugged in (see below), so it helps to mark 1 to 4 beside them on the case. The web UI, the log and the printed slips all use these names.
+
+**Slot order** (Settings → Slots) is **oldest first** by default: memos sit in the order you made them, the oldest in slot 1A and the newest last. Clear a slot and every memo after it moves along one slot, and a new memo goes after the last. Choose **Each memo stays in its slot** to keep memos where they were recorded instead; a new one then fills the first empty slot.
 
 When every slot is full, what happens next is up to the **When every slot is full** setting (Settings → Slots):
 
@@ -75,7 +77,7 @@ The Qwiic chain has room for about 6 modules. Every Buttons module gives 3 slots
 
 Recommended: **4 Buttons (12 slots) + Pixels + Knob**, or 5 Buttons + Pixels.
 
-Plug modules in **one at a time, in slot order**. Each new module gets its own address automatically. When the web UI asks, unplug it and plug it back in, then add the next one. "Renumber modules" in System starts over. With no Buttons at all there are 6 virtual slots in the web UI.
+Plug modules in **one at a time, in slot order**: the first one plugged in is module 1 (slots 1A–1C), the next module 2, and so on. Each new module gets its own address automatically. When the web UI asks, unplug it and plug it back in, then add the next one. "Renumber modules" in System starts over. With no Buttons at all there are 6 virtual slots in the web UI.
 
 ### Printer wiring
 

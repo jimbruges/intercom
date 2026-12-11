@@ -32,6 +32,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from slotnames import slot_name
+
 
 log = logging.getLogger("intercom.listener")
 
@@ -396,7 +398,7 @@ class Listener:
         self.rec = Recording(slot, pre, manual)
         self.detector.begin_recording()
         self.rec.voiced_blocks = 0 if manual else int(float(self.s.get("trigger_ms", 300)) / 50)
-        log.info("recording into slot %d (%s)", slot + 1, "button" if manual else "voice")
+        log.info("recording into slot %s (%s)", slot_name(slot), "button" if manual else "voice")
         try:
             self.on_start(slot, manual)
         except Exception as err:  # noqa: BLE001
@@ -412,7 +414,7 @@ class Listener:
         info = {"seconds": round(len(trimmed) / SR, 2), "voiced_s": round(voiced_s, 2), "reason": rec.stop_reason,
                 "manual": rec.manual, "started": rec.started}
         if voiced_s < float(self.s.get("min_speech_s", 0.8)) or len(trimmed) < SR // 2:
-            log.info("slot %d: discarded (%.1f s of speech)", rec.slot + 1, voiced_s)
+            log.info("slot %s: discarded (%.1f s of speech)", slot_name(rec.slot), voiced_s)
             self.on_discard(rec.slot, "too short")
             return
         self.on_finish(rec.slot, trimmed, info)

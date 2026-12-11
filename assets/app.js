@@ -2,6 +2,8 @@
 "use strict";
 
 const $ = (s, el = document) => el.querySelector(s);
+// slots are named as the hardware is printed: module number + button letter (1A … 4C)
+const slotName = (i) => `${Math.floor(i / 3) + 1}${"ABC"[i % 3]}`;
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -140,7 +142,7 @@ function slotCard(s) {
     else if (m.intent.category && m.intent.category !== "note") tags.push(`<span class="tag">${esc(m.intent.category)}</span>`);
   }
   el.innerHTML = `
-    <div class="n">${s.slot + 1} <span class="led ${LED[s.state]}"></span></div>
+    <div class="n">${slotName(s.slot)} <span class="led ${LED[s.state]}"></span></div>
     ${m ? `${tags.join("")}<div class="t">${esc((m.note || {}).title || "")}</div><div class="b">${esc(memoText(m))}</div>
       ${m.alarm_when ? `<div class="alarm">⏰ ${esc(m.alarm_when)} (${esc(m.alarm_in)})</div>` : ""}
       ${m.alarm && m.alarm.state === "ringing" ? `<div class="alarm">⏰ NOW</div>` : ""}`
@@ -155,7 +157,7 @@ async function openMemo(id) {
   const m = await api("GET", `/api/memo/${id}`);
   const d = $("#detail");
   d.hidden = false;
-  $("#d-title").textContent = `Memo #${m.number}` + (m.slot != null ? ` · slot ${m.slot + 1}` : m.queue_pos ? ` · queued (${m.queue_pos} in line)` : " · archive");
+  $("#d-title").textContent = `Memo #${m.number}` + (m.slot != null ? ` · slot ${slotName(m.slot)}` : m.queue_pos ? ` · queued (${m.queue_pos} in line)` : " · archive");
   const n = m.note || {};
   $("#d-note-title").value = n.title || "";
   $("#d-note-body").value = n.body || "";
@@ -271,10 +273,10 @@ async function loadArchive() {
   for (const m of memos.slice(0, archiveAll ? 500 : ARCHIVE_SHOWN)) {
     const row = document.createElement("div");
     row.className = "arch";
-    const opts = Array.from({ length: n }, (_, i) => `<option value="${i}">slot ${i + 1}</option>`).join("");
+    const opts = Array.from({ length: n }, (_, i) => `<option value="${i}">slot ${slotName(i)}</option>`).join("");
     row.innerHTML = `<div class="meta">#${m.number}<br>${m.created.slice(5, 16).replace("T", " ")}</div>
       <div><div class="txt">${esc((m.note || {}).title || memoText(m))}</div>
-      <div class="meta">${m.duration.toFixed(0)} s · ${m.slot != null ? "slot " + (m.slot + 1) : m.queue_pos ? "queued #" + m.queue_pos : "archive"}</div></div>
+      <div class="meta">${m.duration.toFixed(0)} s · ${m.slot != null ? "slot " + slotName(m.slot) : m.queue_pos ? "queued #" + m.queue_pos : "archive"}</div></div>
       <div class="acts"><button class="chip open">open</button><a class="chip" href="/api/memo/${m.id}/audio">wav</a>
       ${m.slot == null ? `<select class="assign"><option value="">put in…</option>${opts}</select>` : ""}</div>`;
     $(".open", row).onclick = () => openMemo(m.id);
@@ -293,7 +295,7 @@ $("#upload").onchange = async (e) => {
     const r = await fetch("/api/upload", { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" } });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
-    note.textContent = `Memo #${data.memo.number} is in slot ${data.memo.slot + 1}: transcribing…`;
+    note.textContent = `Memo #${data.memo.number} is in slot ${slotName(data.memo.slot)}: transcribing…`;
     loadArchive();
   } catch (err) { note.textContent = "Couldn't add it: " + err.message; }
   e.target.value = "";

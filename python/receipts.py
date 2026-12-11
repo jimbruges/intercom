@@ -29,6 +29,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from slotnames import slot_name
+
 WIDTH = 384
 MARGIN = 10
 FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
@@ -299,7 +301,7 @@ def memo_receipt(memo: dict, now: datetime | None = None, settings: dict | None 
     label = CATEGORY_LABELS.get(intent.get("category", "note"), "MEMO")
     if alarm_due:
         label = "TIMER'S UP" if (memo.get("reminder") or {}).get("kind") == "timer" else "REMINDER NOW"
-    corner = f"SLOT {memo['slot'] + 1}" if memo.get("slot") is not None else ("QUEUED" if queue else "")
+    corner = f"SLOT {slot_name(memo['slot'])}" if memo.get("slot") is not None else ("QUEUED" if queue else "")
     c.bar(f"{settings.get('device_name', 'INTERCOM').upper()} · {label}", corner, font("cond", 20))
     c.space(4)
     c.text(created.strftime("%a %-d %b %Y").upper(), font("monob", 18), gap=0)
@@ -368,7 +370,7 @@ def memo_receipt(memo: dict, now: datetime | None = None, settings: dict | None 
         if extra:
             c.text(" · ".join(extra), font("sans", 15), x=MARGIN + 42, gap=2)
         if memo.get("slot") is not None:
-            c.text(f"Slot {memo['slot'] + 1} will flash. Tap to hear it, hold to print it.", font("sans", 14), x=MARGIN + 42)
+            c.text(f"Slot {slot_name(memo['slot'])} will flash. Tap to hear it, hold to print it.", font("sans", 14), x=MARGIN + 42)
         elif queue:
             c.text("The bell will ring. Waiting for a slot.", font("sans", 14), x=MARGIN + 42)
         else:
@@ -492,8 +494,9 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
             c.d.rounded_rectangle((MARGIN, top + 1, MARGIN + 26, top + 23), radius=5, fill=0)
         else:
             c.d.rounded_rectangle((MARGIN, top + 1, MARGIN + 26, top + 23), radius=5, outline=0, width=2)
-        lf = font("bold", 16 if len(label) < 2 else 12)
-        c.d.text((MARGIN + 13 - c.width(label, lf) // 2, top + (3 if len(label) < 2 else 5)), label, font=lf,
+        size, dy = {1: (16, 3), 2: (14, 4)}.get(len(label), (12, 5))  # slot names are "1A"…"4C"
+        lf = font("bold", size)
+        c.d.text((MARGIN + 13 - c.width(label, lf) // 2, top + dy), label, font=lf,
                  fill=1 if filled else 0)
 
     def memo_block(label: str, m: dict) -> None:
@@ -530,9 +533,9 @@ def summary_receipt(now: datetime, slots: list[tuple[int, dict | None]], queued:
     empty = []
     for slot, m in slots:
         if m:
-            memo_block(str(slot + 1), m)
+            memo_block(slot_name(slot), m)
         else:
-            empty.append(str(slot + 1))
+            empty.append(slot_name(slot))
     if empty:
         c.text(("Empty: slot " if len(empty) == 1 else "Empty: slots ") + ", ".join(empty), small_f, gap=2)
         c.space(3)

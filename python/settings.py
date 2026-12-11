@@ -67,7 +67,7 @@ SPEC: dict[str, tuple] = {
     "alarm_rings": (int, 3, "Reminders", "Rings at most", "", {"min": 1, "max": 20, "step": 1}),
     "quiet_hours": (str, "", "Reminders", "Quiet hours", "e.g. 22:00-07:00: reminders only flash, no bell.", {}),
     # --- slots -------------------------------------------------------------------
-    "slot_order": (str, "shift", "Slots", "Slot order", "Oldest first: memos sit in the order you made them, the oldest in slot 1. Clear one and the memos after it move along a slot, and a new memo goes after the last. Fixed: a memo stays in its slot, and a new one fills the first empty slot.", {"choices": {"shift": "Oldest first: the rest move along when one is cleared", "fixed": "Each memo stays in its slot"}}),
+    "slot_order": (str, "shift", "Slots", "Slot order", "Oldest first: memos sit in the order you made them, the oldest in slot 1A. Clear one and the memos after it move along a slot, and a new memo goes after the last. Fixed: a memo stays in its slot, and a new one fills the first empty slot.", {"choices": {"shift": "Oldest first: the rest move along when one is cleared", "fixed": "Each memo stays in its slot"}}),
     "full_slots": (str, "queue", "Slots", "When every slot is full", "Queue: new memos wait in line and the receipt asks you to listen to a slot and triple-press it to delete it; the first memo in line then moves into the freed slot. Overwrite: a new memo replaces the oldest one (which stays in the archive).", {"choices": {"queue": "Queue new memos until a slot is freed", "overwrite": "Record over the oldest memo"}}),
     "show_next_slot": (bool, True, "Slots", "Blip the next free slot", "", {}),
     "pixels_brightness": (int, 4, "Slots", "Pixels brightness", "", {"min": 1, "max": 31, "step": 1}),

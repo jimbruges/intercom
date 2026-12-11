@@ -45,6 +45,7 @@ import clock as clockmod
 import fx
 import hostlink
 import leds
+from slotnames import slot_name
 import parse
 import receipts
 from listener import Levels, Listener
@@ -152,7 +153,7 @@ def compact_slots(last: str | None = None) -> None:
     cur = player.current
     if cur is not None and cur.get("slot") in moved:
         cur["slot"] = moved[cur["slot"]]
-    note_event("Slots moved along: " + ", ".join(f"{o + 1}→{n + 1}" for o, n in sorted(moved.items())))
+    note_event("Slots moved along: " + ", ".join(f"{slot_name(o)}→{slot_name(n)}" for o, n in sorted(moved.items())))
 
 
 def fill_from_queue() -> None:
@@ -161,7 +162,7 @@ def fill_from_queue() -> None:
         return
     busy = {recording_slot} if recording_slot is not None and recording_slot != QUEUE else set()
     for slot, memo in store.fill_from_queue(slot_count(), busy=busy):
-        note_event(f"Memo #{memo['number']} moved from the queue into slot {slot + 1}"
+        note_event(f"Memo #{memo['number']} moved from the queue into slot {slot_name(slot)}"
                    + (f" ({len(store.queue)} still waiting)" if store.queue else ""), "saved")
         printing_slots[slot] = time.monotonic() + 2  # a short flash so you can see where it went
         if settings["confirm_sound"]:
@@ -193,7 +194,7 @@ def on_rec_start(slot: int, manual: bool) -> None:
     global recording_slot
     recording_slot = slot
     player.stop()
-    where = "the queue (every slot is full)" if slot == QUEUE else f"slot {slot + 1}"
+    where = "the queue (every slot is full)" if slot == QUEUE else f"slot {slot_name(slot)}"
     note_event(f"Recording into {where}" + (" (button)" if manual else ""), "rec")
 
 
@@ -207,14 +208,14 @@ def on_rec_finish(slot: int, audio: np.ndarray, info: dict) -> None:
     memo = store.new_memo(target, audio, clock.now().isoformat(timespec="seconds"), info)
     claim_early(memo["id"], audio)
     if old:
-        note_event(f"Slot {slot + 1}: memo #{old['number']} moved to the archive")
+        note_event(f"Slot {slot_name(slot)}: memo #{old['number']} moved to the archive")
     # oldest first: recorded over the oldest, the new memo goes after the rest (and any gap closes)
     compact_slots(last=memo["id"] if old and target is not None else None)
     if target is None:
         note_event(f"Memo #{memo['number']} queued, number {store.queue_position(memo['id'])} in line: every slot is full "
                    f"({memo['duration']:.0f} s)", "saved")
     else:
-        note_event(f"Memo #{memo['number']} saved in slot {memo['slot'] + 1} ({memo['duration']:.0f} s)", "saved")
+        note_event(f"Memo #{memo['number']} saved in slot {slot_name(memo['slot'])} ({memo['duration']:.0f} s)", "saved")
     if settings["confirm_sound"]:
         player.play(fx.announcement(None, "chime", preset=settings["fx"]), "saved chime", kind="raw")
     processing.add(memo["id"])
@@ -227,7 +228,7 @@ def on_rec_discard(slot: int, reason: str) -> None:
     if early_current is not None:
         early_current.cancelled = True
         early_current = None
-    note_event(("Queue" if slot == QUEUE else f"Slot {slot + 1}") + f": nothing recorded ({reason})")
+    note_event(("Queue" if slot == QUEUE else f"Slot {slot_name(slot)}") + f": nothing recorded ({reason})")
 
 
 def on_levels(lv: Levels) -> None:
@@ -433,7 +434,7 @@ def arm_reminder(memo: dict, reminder, again: bool) -> None:
 def where(memo: dict) -> str:
     """'slot 3', 'in the queue' or 'in the archive': for the activity log."""
     if memo.get("slot") is not None:
-        return f"slot {memo['slot'] + 1}"
+        return f"slot {slot_name(memo['slot'])}"
     return "in the queue" if memo["id"] in store.queue else "in the archive"
 
 
@@ -540,9 +541,9 @@ def clear_slot(slot: int) -> None:
     compact_slots()
     if not settings["delete_keeps_audio"]:
         store.delete(memo["id"])
-        note_event(f"Slot {slot + 1} cleared, memo #{memo['number']} deleted")
+        note_event(f"Slot {slot_name(slot)} cleared, memo #{memo['number']} deleted")
     else:
-        note_event(f"Slot {slot + 1} cleared (memo #{memo['number']} kept in the archive)")
+        note_event(f"Slot {slot_name(slot)} cleared (memo #{memo['number']} kept in the archive)")
     player.play(fx.announcement(None, "chime", preset=settings["fx"], chime_kind="dingdong")[: int(0.5 * fx.SR)], "clear blip", kind="raw")
 
 
@@ -736,7 +737,7 @@ def gesture(slot: int, g: str) -> None:
     try:
         gesture_q.put_nowait((slot, g))
     except queue.Full:
-        log.warning("gesture queue full, dropping %s on slot %d", g, slot + 1)
+        log.warning("gesture queue full, dropping %s on slot %s", g, slot_name(slot))
 
 
 def gesture_worker() -> None:
@@ -755,7 +756,7 @@ def run_gesture(slot: int, g: str) -> None:
 
 
 def _gesture(slot: int, g: str) -> None:
-    log.info("slot %d: %s", slot + 1, g)
+    log.info("slot %s: %s", slot_name(slot), g)
     if recording_slot == QUEUE and g in ("tap", "hold"):
         listener.finish_now()  # recording into the queue: no slot flashes, so any slot ends it
         return
@@ -763,7 +764,7 @@ def _gesture(slot: int, g: str) -> None:
         if recording_slot is None and store.in_slot(slot) is None:
             player.stop()  # so the speaker doesn't drown you out (or end up in the memo)
             if not listener.record_now(slot):
-                note_event(f"Slot {slot + 1}: can't record, no microphone ({listener.last_error or listener.device_status})", "error")
+                note_event(f"Slot {slot_name(slot)}: can't record, no microphone ({listener.last_error or listener.device_status})", "error")
         return
     if g == "release":  # let go after holding it down while talking
         if slot == recording_slot:
@@ -779,7 +780,7 @@ def _gesture(slot: int, g: str) -> None:
     if memo is None:
         if g == "tap" and recording_slot is None:  # the web UI's tap (the device starts on press)
             if not listener.record_now(slot):
-                note_event(f"Slot {slot + 1}: can't record, no microphone ({listener.last_error or listener.device_status})", "error")
+                note_event(f"Slot {slot_name(slot)}: can't record, no microphone ({listener.last_error or listener.device_status})", "error")
         return  # holding an empty slot doesn't print anything (the Knob prints the summary)
     if player.playing_slot == slot and g == "tap":
         player.stop()
@@ -1548,8 +1549,8 @@ def _import_audio(data: bytes, slot_arg: str) -> dict:
     memo = store.new_memo(target, audio, clock.now().isoformat(timespec="seconds"),
                           {"seconds": round(seconds, 2), "trigger": "upload"})
     if old:
-        note_event(f"Slot {slot + 1}: memo #{old['number']} moved to the archive")
-    where = f"the queue (number {store.queue_position(memo['id'])} in line)" if target is None else f"slot {slot + 1}"
+        note_event(f"Slot {slot_name(slot)}: memo #{old['number']} moved to the archive")
+    where = f"the queue (number {store.queue_position(memo['id'])} in line)" if target is None else f"slot {slot_name(slot)}"
     note_event(f"Memo #{memo['number']} uploaded into {where} ({seconds:.0f} s)", "saved")
     processing.add(memo["id"])
     jobs.put(memo["id"])
