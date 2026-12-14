@@ -334,7 +334,11 @@ def memo_receipt(memo: dict, now: datetime | None = None, settings: dict | None 
     corner = f"SLOT {slot_name(slot)}" if slot is not None else ("QUEUED" if queue else "")
     pips = slot is not None and drawn_as_icon(slot)
     bar_top, bf = c.y, font("cond", 20)
-    c.bar(f"{settings.get('device_name', 'INTERCOM').upper()} · {label}", "" if pips else corner, bf)
+    left = f"{settings.get('device_name', 'INTERCOM').upper()} · {label}"
+    corner_w = (c.width("SLOT", bf) + 12 + 25 + 6 + c.width(LETTERS[slot % 3], bf)) if pips else c.width(corner, bf)
+    if corner and c.width(left, bf) + corner_w + 14 > WIDTH - 2 * MARGIN:
+        left = label  # a long label ("APPOINTMENT") would run into the slot: drop the device name
+    c.bar(left, "" if pips else corner, bf)
     if pips:  # SLOT, the module icon (on white, so it reads over the grey band), the letter
         asc, letter = bf.getmetrics()[0], LETTERS[slot % 3]
         xr = WIDTH - MARGIN - c.width(letter, bf)
